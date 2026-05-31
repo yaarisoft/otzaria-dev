@@ -1,0 +1,1106 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:otzaria/theme/theme_exports.dart';
+import 'package:otzaria/widgets/text/rtl_text_field.dart';
+
+// ═══════════════════════════════════════════════════════════════════════════
+// AppMenuEntry — נתוני פריט בתפריט
+// ═══════════════════════════════════════════════════════════════════════════
+
+class AppMenuEntry<T> {
+  final T value;
+  final String label;
+  final IconData? icon;
+  final bool enabled;
+  final bool isDestructive;
+  final Widget? trailing;
+
+  const AppMenuEntry({
+    required this.value,
+    required this.label,
+    this.icon,
+    this.enabled = true,
+    this.isDestructive = false,
+    this.trailing,
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// AppContextMenuEntry — פריט בתפריט הקשר (right-click)
+// ═══════════════════════════════════════════════════════════════════════════
+
+class AppContextMenuEntry {
+  final Key? key;
+  final String? label;
+  final Widget? labelWidget;
+  final IconData? icon;
+  final bool enabled;
+  final bool isDivider;
+  final bool isDestructive;
+  final bool isSelected;
+  final bool isHighlighted;
+  final VoidCallback? onTap;
+  final Widget? trailing;
+
+  /// תת-פריטים לתפריט משנה
+  final List<AppContextMenuEntry>? children;
+
+  /// בנייה עצלה של תת-פריטים לתפריט משנה.
+  final List<AppContextMenuEntry> Function()? childrenBuilder;
+
+  /// סטרים שכאשר הוא פולט, תת-התפריט נבנה מחדש מ-[childrenBuilder].
+  ///
+  /// מאפשר תת-תפריט תגובתי שמתעדכן בזמן אמת (למשל רשימת "כרטיסיות פתוחות"
+  /// שמסירה שורה כשכרטיסייה נסגרת). דורש [childrenBuilder] שקורא מקור נתונים
+  /// טרי בכל קריאה.
+  final Stream<Object?>? childrenRefreshStream;
+
+  const AppContextMenuEntry({
+    required this.label,
+    this.key,
+    this.labelWidget,
+    this.icon,
+    this.enabled = true,
+    this.isDestructive = false,
+    this.isSelected = false,
+    this.isHighlighted = false,
+    this.onTap,
+    this.trailing,
+    this.children,
+    this.childrenBuilder,
+    this.childrenRefreshStream,
+  }) : isDivider = false;
+
+  const AppContextMenuEntry.divider()
+      : key = null,
+        label = null,
+        labelWidget = null,
+        icon = null,
+        enabled = false,
+        isDivider = true,
+        isDestructive = false,
+        isSelected = false,
+        isHighlighted = false,
+        onTap = null,
+        trailing = null,
+        children = null,
+        childrenBuilder = null,
+        childrenRefreshStream = null;
+}
+
+bool hasEnabledAppContextMenuEntries(List<AppContextMenuEntry> entries) {
+  return entries.any((entry) => !entry.isDivider);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// AppPopupMenuButton — כפתור שפותח תפריט
+// ═══════════════════════════════════════════════════════════════════════════
+
+class AppPopupMenuButton<T> extends StatefulWidget {
+  final List<AppMenuEntry<T>>? entries;
+  final List<PopupMenuEntry<T>> Function(BuildContext context)? itemBuilder;
+  final ValueChanged<T>? onSelected;
+  final Widget? child;
+  final Widget? icon;
+  final String? tooltip;
+  final EdgeInsetsGeometry? padding;
+  final BoxConstraints? constraints;
+  final PopupMenuPosition position;
+  final Offset offset;
+  final bool enabled;
+  final T? initialValue;
+
+  const AppPopupMenuButton({
+    super.key,
+    this.entries,
+    this.itemBuilder,
+    this.onSelected,
+    this.child,
+    this.icon,
+    this.tooltip,
+    this.padding,
+    this.constraints,
+    this.position = PopupMenuPosition.under,
+    this.offset = const Offset(0, 4),
+    this.enabled = true,
+    this.initialValue,
+  });
+
+  @override
+  State<AppPopupMenuButton<T>> createState() => _AppPopupMenuButtonState<T>();
+}
+
+class _AppPopupMenuButtonState<T> extends State<AppPopupMenuButton<T>> {
+  final GlobalKey _anchorKey = GlobalKey();
+
+  bool get _isTouchMode {
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.android || TargetPlatform.iOS => true,
+      _ => false,
+    };
+  }
+
+  bool get _hasCompactConstraints {
+    final constraints = widget.constraints;
+    if (constraints == null) return false;
+    final minWidth = constraints.minWidth;
+    final maxWidth = constraints.maxWidth;
+    final minHeight = constraints.minHeight;
+    final maxHeight = constraints.maxHeight;
+    final width = minWidth > 0 ? minWidth : maxWidth;
+    final height = minHeight > 0 ? minHeight : maxHeight;
+    return width > 0 && width <= 40 && height > 0 && height <= 40;
+  }
+
+  List<PopupMenuEntry<T>> _buildItems(
+    BuildContext context,
+    AppMenuMetrics metrics,
+  ) {
+    return widget.itemBuilder?.call(context) ??
+        widget.entries!
+            .map<PopupMenuEntry<T>>(
+              (entry) => buildAppPopupMenuItem<T>(
+                context,
+                entry,
+                metrics,
+                widget.initialValue,
+              ),
+            )
+            .toList();
+  }
+
+  Future<void> _showAdaptiveMenu() async {
+    if (!widget.enabled) return;
+    final anchorContext = _anchorKey.currentContext;
+    if (anchorContext == null) return;
+
+    final selected = await showAnchoredAppMenu<T>(
+      context: context,
+      anchorContext: anchorContext,
+      itemsBuilder: (metrics) => _buildItems(context, metrics),
+      position: widget.position,
+      offset: widget.offset,
+    );
+
+    if (selected != null) {
+      widget.onSelected?.call(selected);
+    }
+  }
+
+  Future<void> showMenu() => _showAdaptiveMenu();
+
+  @override
+  Widget build(BuildContext context) {
+    assert(widget.entries != null || widget.itemBuilder != null);
+
+    Widget trigger;
+    if (widget.child != null) {
+      trigger = InkWell(
+        onTap: widget.enabled ? _showAdaptiveMenu : null,
+        borderRadius: BorderRadius.circular(AppTokens.radiusMD),
+        child: widget.child,
+      );
+    } else if (_isTouchMode &&
+        widget.tooltip != null &&
+        !_hasCompactConstraints) {
+      trigger = TextButton.icon(
+        onPressed: widget.enabled ? _showAdaptiveMenu : null,
+        icon: widget.icon ?? const Icon(FluentIcons.more_vertical_24_regular),
+        label: Text(
+          widget.tooltip!,
+          textDirection: TextDirection.rtl,
+        ),
+      );
+    } else {
+      trigger = IconButton(
+        onPressed: widget.enabled ? _showAdaptiveMenu : null,
+        padding: widget.padding ?? EdgeInsets.zero,
+        constraints: widget.constraints,
+        tooltip: widget.tooltip,
+        icon: widget.icon ?? const Icon(FluentIcons.more_vertical_24_regular),
+      );
+    }
+
+    if (widget.child == null &&
+        widget.constraints != null &&
+        trigger is! IconButton) {
+      trigger = ConstrainedBox(
+        constraints: widget.constraints!,
+        child: Center(child: trigger),
+      );
+    }
+
+    return KeyedSubtree(
+      key: _anchorKey,
+      child: trigger,
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// showAnchoredAppMenu — פתיחת תפריט עוגן לרכיב קיים
+// ═══════════════════════════════════════════════════════════════════════════
+
+Future<T?> showAnchoredAppMenu<T>({
+  required BuildContext context,
+  required BuildContext anchorContext,
+  required List<PopupMenuEntry<T>> Function(AppMenuMetrics metrics)
+      itemsBuilder,
+  PopupMenuPosition position = PopupMenuPosition.under,
+  Offset offset = const Offset(0, 4),
+  T? initialValue,
+}) async {
+  final metrics = Theme.of(context).extension<AppMenuMetrics>() ??
+      AppMenuMetrics.create(compactMenus: false);
+  final items = itemsBuilder(metrics);
+  if (items.isEmpty) return null;
+
+  final renderBox = anchorContext.findRenderObject() as RenderBox;
+  final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+  final targetRect = MatrixUtils.transformRect(
+    renderBox.getTransformTo(overlay),
+    Offset.zero & renderBox.size,
+  );
+
+  final menuHeight = items.fold<double>(
+        metrics.menuPadding.vertical,
+        (sum, item) => sum + item.height,
+      ) +
+      8;
+  final spaceAbove = targetRect.top;
+  final spaceBelow = overlay.size.height - targetRect.bottom;
+  final preferBelow = position == PopupMenuPosition.under;
+  final shouldOpenBelow = preferBelow
+      ? (spaceBelow >= menuHeight || spaceBelow >= spaceAbove)
+      : !(spaceAbove >= menuHeight || spaceAbove >= spaceBelow);
+
+  final anchorTop = shouldOpenBelow
+      ? targetRect.bottom + offset.dy
+      : (targetRect.top - menuHeight - offset.dy).clamp(
+          0.0,
+          overlay.size.height,
+        );
+
+  final anchorRect = RelativeRect.fromRect(
+    Rect.fromLTWH(targetRect.left, anchorTop, targetRect.width, 0),
+    Offset.zero & overlay.size,
+  );
+
+  return showMenu<T>(
+    context: context,
+    position: anchorRect,
+    items: items,
+    initialValue: initialValue,
+    // מינימום רוחב תואם רוחב הטריגר — סעיף 4
+    constraints: BoxConstraints(minWidth: targetRect.width),
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// showAnchoredAppSearchMenu — תפריט עם שדה חיפוש מוצמד בראש
+//
+// שדה החיפוש לא נגלל יחד עם הרשימה — תמיד גלוי בראש התפריט.
+// כתיבה בו מסננת את הפריטים בזמן אמת.
+// ═══════════════════════════════════════════════════════════════════════════
+
+Future<T?> showAnchoredAppSearchMenu<T>({
+  required BuildContext context,
+  required BuildContext anchorContext,
+  required List<AppMenuEntry<T>> entries,
+  T? initialValue,
+  String searchHint = 'חיפוש',
+  PopupMenuPosition position = PopupMenuPosition.under,
+  Offset offset = const Offset(0, 4),
+}) async {
+  if (entries.isEmpty) return null;
+
+  final metrics = Theme.of(context).extension<AppMenuMetrics>() ??
+      AppMenuMetrics.create(compactMenus: false);
+
+  final renderBox = anchorContext.findRenderObject() as RenderBox;
+  final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+  final targetRect = MatrixUtils.transformRect(
+    renderBox.getTransformTo(overlay),
+    Offset.zero & renderBox.size,
+  );
+
+  // גובה מקסימלי: שדה חיפוש + עד 8 פריטים + ריפוד
+  const double searchBarHeight = 56.0;
+  const int maxItemsVisible = 8;
+  final maxMenuHeight = searchBarHeight +
+      (metrics.itemHeight * maxItemsVisible) +
+      metrics.menuPadding.vertical +
+      8;
+
+  final spaceBelow = overlay.size.height - targetRect.bottom - offset.dy;
+  final spaceAbove = targetRect.top - offset.dy;
+  final preferBelow = position == PopupMenuPosition.under;
+  final shouldOpenBelow = preferBelow
+      ? (spaceBelow >= maxMenuHeight || spaceBelow >= spaceAbove)
+      : !(spaceAbove >= maxMenuHeight || spaceAbove >= spaceBelow);
+
+  final availableHeight = shouldOpenBelow ? spaceBelow : spaceAbove;
+  // אל תחרוג ממה שזמין; קח את המינימום בין הזמין לבין הגובה המבוקש.
+  // הרשימה הפנימית גלילה, אז גם תפריט נמוך נשאר שמיש.
+  final menuHeight = min(availableHeight, maxMenuHeight);
+
+  final menuTop = shouldOpenBelow
+      ? targetRect.bottom + offset.dy
+      : targetRect.top - menuHeight - offset.dy;
+
+  return Navigator.of(context).push<T>(
+    _AnchoredSearchMenuRoute<T>(
+      anchorRect: Rect.fromLTWH(
+        targetRect.left,
+        menuTop,
+        targetRect.width,
+        menuHeight,
+      ),
+      entries: entries,
+      initialValue: initialValue,
+      searchHint: searchHint,
+      metrics: metrics,
+    ),
+  );
+}
+
+class _AnchoredSearchMenuRoute<T> extends PopupRoute<T> {
+  final Rect anchorRect;
+  final List<AppMenuEntry<T>> entries;
+  final T? initialValue;
+  final String searchHint;
+  final AppMenuMetrics metrics;
+
+  _AnchoredSearchMenuRoute({
+    required this.anchorRect,
+    required this.entries,
+    required this.initialValue,
+    required this.searchHint,
+    required this.metrics,
+  });
+
+  @override
+  Color? get barrierColor => null;
+
+  @override
+  bool get barrierDismissible => true;
+
+  @override
+  String? get barrierLabel => 'Dismiss';
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 100);
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    return _AnchoredSearchMenuContent<T>(
+      anchorRect: anchorRect,
+      entries: entries,
+      initialValue: initialValue,
+      searchHint: searchHint,
+      metrics: metrics,
+      animation: animation,
+    );
+  }
+}
+
+class _AnchoredSearchMenuContent<T> extends StatefulWidget {
+  final Rect anchorRect;
+  final List<AppMenuEntry<T>> entries;
+  final T? initialValue;
+  final String searchHint;
+  final AppMenuMetrics metrics;
+  final Animation<double> animation;
+
+  const _AnchoredSearchMenuContent({
+    required this.anchorRect,
+    required this.entries,
+    required this.initialValue,
+    required this.searchHint,
+    required this.metrics,
+    required this.animation,
+  });
+
+  @override
+  State<_AnchoredSearchMenuContent<T>> createState() =>
+      _AnchoredSearchMenuContentState<T>();
+}
+
+class _AnchoredSearchMenuContentState<T>
+    extends State<_AnchoredSearchMenuContent<T>> {
+  late final TextEditingController _searchController;
+  late final FocusNode _searchFocus;
+  late final ScrollController _scrollController;
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController = TextEditingController();
+    _searchFocus = FocusNode();
+    _scrollController = ScrollController();
+    _searchController.addListener(_onSearchChanged);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _searchFocus.requestFocus();
+      _scrollToInitialValue();
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.removeListener(_onSearchChanged);
+    _searchController.dispose();
+    _searchFocus.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onSearchChanged() {
+    if (_query == _searchController.text) return;
+    setState(() => _query = _searchController.text);
+  }
+
+  void _scrollToInitialValue() {
+    if (widget.initialValue == null) return;
+    if (!_scrollController.hasClients) return;
+
+    final filtered = _filteredEntries;
+    final idx = filtered.indexWhere((e) => e.value == widget.initialValue);
+    if (idx < 0) return;
+
+    final targetOffset =
+        (idx * widget.metrics.itemHeight) - (widget.metrics.itemHeight * 2);
+    final maxOffset = _scrollController.position.maxScrollExtent;
+    _scrollController.jumpTo(targetOffset.clamp(0.0, maxOffset));
+  }
+
+  List<AppMenuEntry<T>> get _filteredEntries {
+    if (_query.isEmpty) return widget.entries;
+    final lowerQuery = _query.toLowerCase();
+    return widget.entries
+        .where((e) => e.label.toLowerCase().contains(lowerQuery))
+        .toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final filtered = _filteredEntries;
+    final menuColor = Theme.of(context).popupMenuTheme.color ?? cs.surface;
+
+    return Stack(
+      children: [
+        Positioned(
+          left: widget.anchorRect.left,
+          top: widget.anchorRect.top,
+          width: widget.anchorRect.width,
+          height: widget.anchorRect.height,
+          child: FadeTransition(
+            opacity: widget.animation,
+            child: Material(
+              elevation: 8,
+              borderRadius:
+                  BorderRadius.circular(widget.metrics.menuBorderRadius),
+              color: menuColor,
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  // שדה חיפוש מוצמד בראש
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+                    child: RtlTextField(
+                      controller: _searchController,
+                      focusNode: _searchFocus,
+                      style: TextStyle(
+                        fontSize: widget.metrics.fontSize,
+                        color: cs.onSurface,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: widget.searchHint,
+                        hintStyle: TextStyle(
+                          color: cs.onSurfaceVariant,
+                          fontSize: widget.metrics.fontSize,
+                        ),
+                        isDense: true,
+                        prefixIcon: Icon(
+                          FluentIcons.search_24_regular,
+                          size: widget.metrics.iconSize,
+                          color: cs.onSurfaceVariant,
+                        ),
+                        filled: true,
+                        fillColor: cs.onSurface.withValues(alpha: 0.06),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                      ),
+                    ),
+                  ),
+                  // רשימה נגללת
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              'אין תוצאות',
+                              style: TextStyle(
+                                color: cs.onSurfaceVariant,
+                                fontSize: widget.metrics.fontSize,
+                              ),
+                            ),
+                          )
+                        : ListView.builder(
+                            controller: _scrollController,
+                            padding: widget.metrics.menuPadding,
+                            itemCount: filtered.length,
+                            itemBuilder: (ctx, i) {
+                              final entry = filtered[i];
+                              final isSelected = widget.initialValue != null &&
+                                  entry.value == widget.initialValue;
+                              return InkWell(
+                                onTap: entry.enabled
+                                    ? () =>
+                                        Navigator.of(context).pop(entry.value)
+                                    : null,
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  height: widget.metrics.itemHeight,
+                                  child: LayoutBuilder(
+                                    // המרת הרוחב הזמין למקסימום שלוקח buildAppMenuRowContent.
+                                    // הוא יחסר את itemPadding פנימית לחישוב labelMaxWidth,
+                                    // ולכן מוסיפים בחזרה את הפדינג כך שהחישוב יהיה נכון.
+                                    builder: (ctx, constraints) =>
+                                        buildAppMenuRowContent(
+                                      context,
+                                      widget.metrics,
+                                      label: entry.label,
+                                      maxWidth: constraints.maxWidth +
+                                          widget.metrics.itemPadding.horizontal,
+                                      icon: entry.icon,
+                                      trailing: entry.trailing,
+                                      isSelected: isSelected,
+                                      isDestructive: entry.isDestructive,
+                                      enabled: entry.enabled,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// buildAppMenuRowContent — בניית שורת תוכן בתפריט
+//
+// שינויים:
+// • הרקע הנבחר ממלא שורה שלמה (ללא borderRadius, ללא גבול)
+// • סימן ✓ תמיד מופיע לפריט נבחר
+// ═══════════════════════════════════════════════════════════════════════════
+
+Widget buildAppMenuRowContent(
+  BuildContext context,
+  AppMenuMetrics metrics, {
+  required String label,
+  double? maxWidth,
+  Widget? labelWidget,
+  IconData? icon,
+  Widget? trailing,
+  bool isSelected = false,
+  bool isDestructive = false,
+  bool enabled = true,
+}) {
+  final colorScheme = Theme.of(context).colorScheme;
+  final foregroundColor = !enabled
+      ? colorScheme.onSurface.withValues(alpha: 0.38)
+      : isDestructive
+          ? colorScheme.error
+          : isSelected
+              ? colorScheme.primary
+              : colorScheme.onSurface;
+
+  final hasTrailingWidget = isSelected || trailing != null;
+  final labelMaxWidth = calculateAppMenuLabelMaxWidth(
+    metrics,
+    maxWidth: maxWidth,
+    hasLeadingIcon: icon != null,
+    hasTrailingWidget: hasTrailingWidget,
+  );
+  final labelTextStyle = TextStyle(
+    fontFamily: 'Roboto',
+    fontSize: metrics.fontSize,
+    fontWeight: isSelected ? FontWeight.w600 : metrics.itemFontWeight,
+    color: foregroundColor,
+  );
+  final labelChild = labelWidget ??
+      Text(
+        label,
+        overflow: TextOverflow.ellipsis,
+        softWrap: false,
+        textDirection: TextDirection.rtl,
+      );
+
+  final row = Row(
+    mainAxisSize:
+        (isSelected || trailing != null) ? MainAxisSize.max : MainAxisSize.min,
+    children: [
+      if (icon != null) ...[
+        Icon(icon, size: metrics.iconSize, color: foregroundColor),
+        const SizedBox(width: 8),
+      ],
+      Directionality(
+        textDirection: TextDirection.rtl,
+        child: DefaultTextStyle.merge(
+          style: labelTextStyle,
+          child: labelMaxWidth == null
+              ? labelChild
+              : ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: labelMaxWidth),
+                  child: labelChild,
+                ),
+        ),
+      ),
+      if (isSelected) ...[
+        const Spacer(),
+        const SizedBox(width: 6),
+        Icon(
+          FluentIcons.checkmark_circle_24_filled,
+          size: metrics.iconSize,
+          color: foregroundColor,
+        ),
+      ] else if (trailing != null) ...[
+        const Spacer(),
+        IconTheme.merge(
+          data: IconThemeData(
+            size: metrics.iconSize,
+            color: foregroundColor,
+          ),
+          child: DefaultTextStyle.merge(
+            style: TextStyle(color: foregroundColor),
+            child: trailing,
+          ),
+        ),
+      ],
+    ],
+  );
+
+  return Container(
+    constraints: BoxConstraints(
+      minWidth: metrics.menuMinWidth,
+      minHeight: metrics.itemHeight,
+    ),
+    padding: metrics.itemPadding,
+    alignment: AlignmentDirectional.centerStart,
+    child: row,
+  );
+}
+
+double? calculateAppMenuLabelMaxWidth(
+  AppMenuMetrics metrics, {
+  required double? maxWidth,
+  required bool hasLeadingIcon,
+  required bool hasTrailingWidget,
+}) {
+  if (maxWidth == null) return null;
+
+  final occupiedWidth = metrics.itemPadding.horizontal +
+      (hasLeadingIcon ? metrics.iconSize + 8 : 0) +
+      (hasTrailingWidget ? metrics.iconSize + 8 : 0);
+  final availableWidth = maxWidth - occupiedWidth;
+  if (availableWidth <= 0) return null;
+
+  return availableWidth;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// buildAppPopupMenuItem
+// ═══════════════════════════════════════════════════════════════════════════
+
+PopupMenuEntry<T> buildAppPopupMenuItem<T>(BuildContext context,
+    AppMenuEntry<T> entry, AppMenuMetrics metrics, T? selectedValue,
+    {Key? key}) {
+  final isSelected = selectedValue != null && entry.value == selectedValue;
+
+  return PopupMenuItem<T>(
+    key: key,
+    value: entry.value,
+    enabled: entry.enabled,
+    height: metrics.itemHeight,
+    // padding: EdgeInsets.zero — הריפוד מנוהל ב-buildAppMenuRowContent
+    // כדי שהצבע הנבחר יכסה שורה שלמה
+    padding: EdgeInsets.zero,
+    child: buildAppMenuRowContent(
+      context,
+      metrics,
+      label: entry.label,
+      icon: entry.icon,
+      trailing: entry.trailing,
+      isSelected: isSelected,
+      isDestructive: entry.isDestructive,
+      enabled: entry.enabled,
+    ),
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// buildAppCustomPopupMenuItem
+// ═══════════════════════════════════════════════════════════════════════════
+
+PopupMenuEntry<T> buildAppCustomPopupMenuItem<T>({
+  required BuildContext context,
+  required AppMenuMetrics metrics,
+  required Widget child,
+  bool enabled = false,
+  double? height,
+  EdgeInsets padding = EdgeInsets.zero,
+}) {
+  return PopupMenuItem<T>(
+    enabled: enabled,
+    height: height ?? metrics.itemHeight,
+    padding: padding,
+    child: child,
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// buildAppSubmenuItemStyle
+// ═══════════════════════════════════════════════════════════════════════════
+
+ButtonStyle buildAppSubmenuItemStyle(
+  BuildContext context,
+  AppMenuMetrics metrics,
+) {
+  final colorScheme = Theme.of(context).colorScheme;
+  return ButtonStyle(
+    padding: WidgetStatePropertyAll(metrics.itemPadding),
+    minimumSize:
+        WidgetStatePropertyAll(Size(metrics.menuMinWidth, metrics.itemHeight)),
+    visualDensity: metrics.visualDensity,
+    shape: WidgetStatePropertyAll(
+      RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(metrics.itemBorderRadius),
+      ),
+    ),
+    alignment: Alignment.centerRight,
+    textStyle: WidgetStatePropertyAll(
+      TextStyle(
+        fontFamily: 'Roboto',
+        fontSize: metrics.fontSize,
+        fontWeight: metrics.itemFontWeight,
+      ),
+    ),
+    foregroundColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.disabled)) {
+        return colorScheme.onSurface.withValues(alpha: 0.38);
+      }
+      return colorScheme.onSurface;
+    }),
+    iconColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.disabled)) {
+        return colorScheme.onSurface.withValues(alpha: 0.38);
+      }
+      return colorScheme.onSurface;
+    }),
+    overlayColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.hovered) ||
+          states.contains(WidgetState.focused)) {
+        return colorScheme.onSurface.withValues(alpha: 0.08);
+      }
+      if (states.contains(WidgetState.pressed)) {
+        return colorScheme.onSurface.withValues(alpha: 0.12);
+      }
+      return null;
+    }),
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// buildAppSubmenuPopupMenuItem
+// ═══════════════════════════════════════════════════════════════════════════
+
+PopupMenuEntry<T> buildAppSubmenuPopupMenuItem<T>({
+  required BuildContext context,
+  required AppMenuMetrics metrics,
+  required String label,
+  IconData? icon,
+  required List<PopupMenuEntry<T>> menuChildren,
+  ValueChanged<T>? onSelected,
+}) {
+  return buildAppCustomPopupMenuItem<T>(
+    context: context,
+    metrics: metrics,
+    enabled: onSelected != null,
+    child: _SubmenuItemWidget<T>(
+      metrics: metrics,
+      label: label,
+      icon: icon,
+      menuChildren: menuChildren,
+      onSelected: onSelected,
+    ),
+  );
+}
+
+/// ווידג'ט פנימי לפריט תת-תפריט שתומך בפתיחה גם בלחיצה וגם ב-hover.
+class _SubmenuItemWidget<T> extends StatefulWidget {
+  final AppMenuMetrics metrics;
+  final String label;
+  final IconData? icon;
+  final List<PopupMenuEntry<T>> menuChildren;
+  final ValueChanged<T>? onSelected;
+
+  const _SubmenuItemWidget({
+    required this.metrics,
+    required this.label,
+    this.icon,
+    required this.menuChildren,
+    this.onSelected,
+  });
+
+  @override
+  State<_SubmenuItemWidget<T>> createState() => _SubmenuItemWidgetState<T>();
+}
+
+class _SubmenuItemWidgetState<T> extends State<_SubmenuItemWidget<T>> {
+  bool _submenuOpen = false;
+  Timer? _hoverTimer;
+  Timer? _closeTimer;
+  OverlayEntry? _overlayEntry;
+  Completer<T?>? _completer;
+
+  void _scheduleSubmenuOnHover(BuildContext innerContext) {
+    // חילוץ כל המידע מה-context לפני ה-async gap
+    final renderBox = innerContext.findRenderObject() as RenderBox?;
+    final overlayState = Overlay.maybeOf(innerContext);
+    if (renderBox == null || overlayState == null) return;
+    final overlay = overlayState.context.findRenderObject() as RenderBox;
+
+    _closeTimer?.cancel();
+    _closeTimer = null;
+    _hoverTimer?.cancel();
+    _hoverTimer = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) {
+        _openSubmenuFromData(renderBox, overlay);
+      }
+    });
+  }
+
+  void _cancelHoverDelay() {
+    _hoverTimer?.cancel();
+    _hoverTimer = null;
+    // סגירת הסאבמנו כשיוצאים מהפריט (אם לא נכנסים לסאבמנו עצמו)
+    // נשתמש בעיכוב ארוך יותר כדי לאפשר כניסה לסאבמנו
+    _closeTimer?.cancel();
+    _closeTimer = Timer(const Duration(milliseconds: 400), () {
+      if (mounted && _submenuOpen) {
+        _closeSubmenu();
+      }
+    });
+  }
+
+  void _closeSubmenu() {
+    _overlayEntry?.remove();
+    _overlayEntry = null;
+    _completer?.complete(null);
+    _completer = null;
+    _submenuOpen = false;
+  }
+
+  @override
+  void dispose() {
+    _hoverTimer?.cancel();
+    _closeTimer?.cancel();
+    _overlayEntry?.remove();
+    _overlayEntry = null;
+    super.dispose();
+  }
+
+  Future<void> _openSubmenuFromData(
+    RenderBox renderBox,
+    RenderBox overlay,
+  ) async {
+    if (_submenuOpen) return;
+    final overlaySize = overlay.size;
+    if (!renderBox.attached) return;
+    final itemRect = MatrixUtils.transformRect(
+      renderBox.getTransformTo(overlay),
+      Offset.zero & renderBox.size,
+    );
+
+    // showMenu תמיד פותח למטה/מעלה — לא הצידה.
+    // כדי לפתוח הצידה, נשתמש ב-OverlayEntry ישירות.
+    const double estimatedSubmenuWidth = 250.0;
+    final spaceToRight = overlaySize.width - itemRect.right;
+    final spaceToLeft = itemRect.left;
+    final openToRight =
+        spaceToRight >= estimatedSubmenuWidth || spaceToRight >= spaceToLeft;
+
+    // צבע רקע מה-theme (כמו showMenu)
+    final menuColor = Theme.of(context).popupMenuTheme.color ??
+        Theme.of(context).colorScheme.surface;
+    final menuBorderRadius =
+        BorderRadius.circular(widget.metrics.menuBorderRadius);
+    final menuPadding = widget.metrics.menuPadding;
+
+    _submenuOpen = true;
+    _completer = Completer<T?>();
+
+    final menuLeft = openToRight
+        ? itemRect.right
+        : (itemRect.left - estimatedSubmenuWidth)
+            .clamp(0.0, overlaySize.width - estimatedSubmenuWidth);
+    final menuTop = itemRect.top.clamp(0.0, overlaySize.height - 10.0);
+
+    _overlayEntry = OverlayEntry(
+      builder: (overlayContext) {
+        // לא משתמשים ב-Positioned.fill עם GestureDetector כשכבת סגירה: היא
+        // הייתה גוזלת את הקליק הראשון מכל פריט בתפריט-האב, ויוצרת חוויית
+        // "קליק אחד לסגירה, קליק שני לבחירה". בלעדיה, קליק על פריט אב יעבור
+        // ישירות לתפריט האב, שיסגור בעצמו את עצמו (וב-dispose ינוקה גם
+        // ה-overlay הזה). סגירה ביציאה מהעכבר עדיין מתבצעת ע"י _closeTimer.
+        return Stack(
+          children: [
+            Positioned(
+              left: menuLeft,
+              top: menuTop,
+              child: MouseRegion(
+                // כניסה לסאבמנו מבטלת את סגירת ה-hover
+                onEnter: (_) {
+                  _hoverTimer?.cancel();
+                  _hoverTimer = null;
+                  _closeTimer?.cancel();
+                  _closeTimer = null;
+                },
+                onExit: (_) {
+                  // יציאה מהסאבמנו — סגור אחרי עיכוב קצר
+                  _closeTimer?.cancel();
+                  _closeTimer = Timer(const Duration(milliseconds: 400), () {
+                    if (mounted && _submenuOpen) {
+                      _closeSubmenu();
+                    }
+                  });
+                },
+                child: Material(
+                  elevation: 8,
+                  borderRadius: menuBorderRadius,
+                  color: menuColor,
+                  child: Padding(
+                    padding: menuPadding,
+                    child: IntrinsicWidth(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: widget.menuChildren.map((menuEntry) {
+                          if (menuEntry is PopupMenuItem<T>) {
+                            return InkWell(
+                              borderRadius: BorderRadius.circular(
+                                  widget.metrics.itemBorderRadius),
+                              onTap: menuEntry.enabled
+                                  ? () {
+                                      final value = menuEntry.value;
+                                      _closeSubmenu();
+                                      if (value != null) {
+                                        if (mounted) {
+                                          Navigator.of(context).pop();
+                                        }
+                                        widget.onSelected?.call(value);
+                                      }
+                                    }
+                                  : null,
+                              child: menuEntry.child ?? const SizedBox.shrink(),
+                            );
+                          }
+                          return const SizedBox.shrink();
+                        }).toList(),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    Overlay.of(context).insert(_overlayEntry!);
+    await _completer!.future;
+    _submenuOpen = false;
+  }
+
+  Future<void> _openSubmenu(BuildContext innerContext) async {
+    if (_submenuOpen) return;
+    final renderBox = innerContext.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+    final overlayState = Overlay.maybeOf(innerContext);
+    if (overlayState == null) return;
+    final overlay = overlayState.context.findRenderObject() as RenderBox;
+    await _openSubmenuFromData(renderBox, overlay);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Builder(
+      builder: (innerContext) => MouseRegion(
+        onEnter: (_) => _scheduleSubmenuOnHover(innerContext),
+        onExit: (_) => _cancelHoverDelay(),
+        child: InkWell(
+          onTap: () => _openSubmenu(innerContext),
+          borderRadius: BorderRadius.circular(widget.metrics.itemBorderRadius),
+          child: buildAppMenuRowContent(
+            context,
+            widget.metrics,
+            label: widget.label,
+            icon: widget.icon,
+            trailing: Icon(
+              // החץ מצביע לכיוון פתיחת התת-תפריט (ימינה)
+              FluentIcons.chevron_right_24_regular,
+              size: widget.metrics.iconSize * 0.75,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// showAppMenu — הצגת תפריט במיקום מוחלט
+// ═══════════════════════════════════════════════════════════════════════════
+
+Future<T?> showAppMenu<T>({
+  required BuildContext context,
+  required RelativeRect position,
+  required List<AppMenuEntry<T>> entries,
+}) {
+  final metrics = Theme.of(context).extension<AppMenuMetrics>() ??
+      AppMenuMetrics.create(compactMenus: false);
+  return showMenu<T>(
+    context: context,
+    position: position,
+    items: entries
+        .map<PopupMenuEntry<T>>(
+          (entry) => buildAppPopupMenuItem<T>(context, entry, metrics, null),
+        )
+        .toList(),
+  );
+}

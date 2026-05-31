@@ -1,0 +1,1092 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_settings_screens/flutter_settings_screens.dart';
+import 'package:otzaria/data/data_providers/file_system_data_provider.dart';
+import 'package:otzaria/models/books.dart';
+import 'package:otzaria/models/links.dart';
+import 'package:otzaria/search/models/search_configuration.dart';
+import 'package:otzaria/text_book/bloc/text_book_bloc.dart';
+import 'package:otzaria/text_book/bloc/text_book_event.dart';
+import 'package:otzaria/text_book/bloc/text_book_state.dart';
+import 'package:otzaria/text_book/text_book_repository.dart';
+import 'package:otzaria/text_book/view/page_shape/utils/page_shape_settings_manager.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('TextBookBloc', () {
+    setUp(() async {
+      await Settings.init(cacheProvider: _MemoryCacheProvider());
+    });
+
+    test('במפרשים למטה טוען קישורים מיד עבור הטווח הגלוי', () async {
+      final repository = _FakeTextBookRepository();
+      final bloc =
+          _createBloc(repository: repository, showPageShapeView: false);
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await _waitFor(
+        () => repository.getBookLinksInRangeCalls >= 1,
+        description: 'getBookLinksInRangeCalls >= 1',
+      );
+
+      expect(repository.getBookLinksInRangeCalls, 1);
+      expect(repository.lastStartIndex, 0);
+      expect(repository.lastEndIndex, 60);
+      expect(repository.lastTargetBookTitles, isEmpty);
+
+      await bloc.close();
+    });
+
+    test('באתחול מפרשים למטה מבקש חלון קישורים עבור הטווח הנוכחי', () async {
+      final repository = _FakeTextBookRepository();
+      final bloc =
+          _createBloc(repository: repository, showPageShapeView: false);
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await _waitFor(
+        () => repository.getBookLinksInRangeCalls >= 1,
+        description: 'getBookLinksInRangeCalls >= 1',
+      );
+
+      expect(repository.getBookLinksInRangeCalls, 1);
+      expect(repository.lastStartIndex, 0);
+      expect(repository.lastEndIndex, 60);
+      expect(repository.lastTargetBookTitles, isEmpty);
+
+      await bloc.close();
+    });
+
+    test('במפרשים למטה טעינת הקישורים הראשונית אינה מסננת קישורים רגילים',
+        () async {
+      final repository = _FakeTextBookRepository();
+      final bloc =
+          _createBloc(repository: repository, showPageShapeView: false);
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await _waitFor(
+        () => repository.getBookLinksInRangeCalls >= 1,
+        description: 'getBookLinksInRangeCalls >= 1',
+      );
+
+      expect(repository.getBookLinksInRangeCalls, 1);
+      expect(repository.lastTargetBookTitles, isEmpty);
+
+      await bloc.close();
+    });
+
+    test('preview נשמר עם padding כדי לשמור אינדקסים אבסולוטיים', () {
+      final lines = TextBookBloc.buildPreviewLinesForTesting(
+        'שורה 11\nשורה 12\nשורה 13',
+        11,
+      );
+
+      expect(lines.length, 14);
+      expect(lines[0], '');
+      expect(lines[10], '');
+      expect(lines[11], 'שורה 11');
+      expect(lines[13], 'שורה 13');
+    });
+
+    test('טווחי תוכן טעונים נשמרים כרשימת טווחים ממוזגת ללא הנחת רציפות', () {
+      final merged = TextBookBloc.mergeLoadedContentRangesForTesting(
+        const [
+          (startLine: 0, endLine: 100),
+          (startLine: 500, endLine: 700),
+        ],
+        startLine: 101,
+        endLine: 180,
+      );
+
+      expect(merged, const [
+        (startLine: 0, endLine: 180),
+        (startLine: 500, endLine: 700),
+      ]);
+    });
+
+    test('בדיקת sufficiency לא מחליקה על חור באמצע הטווח', () {
+      const loadedRanges = [
+        (startLine: 0, endLine: 180),
+        (startLine: 500, endLine: 700),
+      ];
+
+      expect(
+        TextBookBloc.isContentWindowSufficientForTesting(
+          loadedRanges: loadedRanges,
+          startLine: 300,
+          endLine: 340,
+          reloadThresholdLines: 60,
+        ),
+        isFalse,
+      );
+
+      expect(
+        TextBookBloc.isContentWindowSufficientForTesting(
+          loadedRanges: loadedRanges,
+          startLine: 560,
+          endLine: 600,
+          reloadThresholdLines: 40,
+        ),
+        isTrue,
+      );
+    });
+
+    test('warming בוחר קודם הרחבה קדימה סביב ה-viewport', () {
+      expect(
+        TextBookBloc.nextWarmContentStartNearViewportForTesting(
+          loadedRanges: const [
+            (startLine: 4920, endLine: 5180),
+          ],
+          totalLines: 12000,
+          visibleIndices: const [5000, 5001, 5002],
+          chunkLines: 640,
+        ),
+        5181,
+      );
+    });
+
+    test('warming חוזר אחורה רק אחרי שההמשך קדימה כבר כוסה', () {
+      expect(
+        TextBookBloc.nextWarmContentStartNearViewportForTesting(
+          loadedRanges: const [
+            (startLine: 4920, endLine: 11999),
+          ],
+          totalLines: 12000,
+          visibleIndices: const [5000, 5001, 5002],
+          chunkLines: 640,
+        ),
+        4280,
+      );
+    });
+
+    test('warming נופל חזרה לחור הראשון אם ה-viewport לא חופף לטווח טעון', () {
+      expect(
+        TextBookBloc.nextWarmContentStartNearViewportForTesting(
+          loadedRanges: const [
+            (startLine: 1000, endLine: 1200),
+            (startLine: 5000, endLine: 5200),
+          ],
+          totalLines: 8000,
+          visibleIndices: const [3000, 3001],
+          chunkLines: 640,
+        ),
+        0,
+      );
+    });
+
+    test('LoadContent משתמש ב-categoryId וב-fileType במסלול quick preview',
+        () async {
+      final repository = _EmptyContentTextBookRepository();
+      final quickPreviewCalls = <({
+        String title,
+        int currentLine,
+        int? categoryId,
+        String? fileType,
+      })>[];
+
+      final bloc = _createBloc(
+        repository: repository,
+        showPageShapeView: false,
+        book: TextBook(
+          title: 'ספר כפול',
+          categoryId: 42,
+          fileType: 'txt',
+        ),
+        quickPreviewLoader: (
+          String title,
+          int currentLine, {
+          int? categoryId,
+          String? fileType,
+        }) async {
+          quickPreviewCalls.add((
+            title: title,
+            currentLine: currentLine,
+            categoryId: categoryId,
+            fileType: fileType,
+          ));
+
+          if (categoryId == 42 && fileType == 'txt') {
+            return 'תוכן תצוגה מקדימה נכון';
+          }
+
+          return 'תוכן שגוי';
+        },
+      );
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(quickPreviewCalls, hasLength(1));
+      expect(quickPreviewCalls.single.title, 'ספר כפול');
+      expect(quickPreviewCalls.single.currentLine, 10);
+      expect(quickPreviewCalls.single.categoryId, 42);
+      expect(quickPreviewCalls.single.fileType, 'txt');
+
+      final state = bloc.state;
+      expect(state, isA<TextBookLoaded>());
+      expect(
+          (state as TextBookLoaded).content.contains('תוכן תצוגה מקדימה נכון'),
+          isTrue);
+
+      await bloc.close();
+    });
+
+    test(
+      'בצורת הדף מתעלם מעדכון visibleIndices שגוי לפני יישור הגלילה הראשוני',
+      () async {
+        final repository = _FakeTextBookRepository();
+        final bloc =
+            _createBloc(repository: repository, showPageShapeView: true);
+
+        bloc.add(
+          const LoadContent(
+            fontSize: 20,
+            showSplitView: false,
+            removeNikud: false,
+            loadCommentators: false,
+          ),
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(repository.getBookLinksInRangeCalls, 1);
+        expect((bloc.state as TextBookLoaded).visibleIndices, const [10]);
+
+        bloc.add(const UpdateVisibleIndecies([0, 1, 2, 3]));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(repository.getBookLinksInRangeCalls, 1);
+        expect((bloc.state as TextBookLoaded).visibleIndices, const [10]);
+
+        bloc.add(const UpdateVisibleIndecies([10, 11, 12]));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(
+            (bloc.state as TextBookLoaded).visibleIndices, const [10, 11, 12]);
+
+        await bloc.close();
+      },
+    );
+
+    test(
+      'מסווג raw positions שגויים ככאלה שיש להתעלם מהם בזמן היישור הראשוני',
+      () {
+        final classification = TextBookBloc
+            .classifyRawPositionsDuringInitialPageShapeVisibleSyncForTesting(
+          awaitingInitialPageShapeVisibleSync: true,
+          showPageShapeView: true,
+          currentVisibleIndices: const [1360],
+          selectedIndex: null,
+          nextVisibleIndices: const [0, 1, 2, 3],
+        );
+
+        expect(classification.shouldIgnore, isTrue);
+        expect(classification.shouldDispatchImmediately, isFalse);
+      },
+    );
+
+    test(
+      'מסווג raw positions מיושרים ככאלה שיש לשלוח מייד בזמן היישור הראשוני',
+      () {
+        final classification = TextBookBloc
+            .classifyRawPositionsDuringInitialPageShapeVisibleSyncForTesting(
+          awaitingInitialPageShapeVisibleSync: true,
+          showPageShapeView: true,
+          currentVisibleIndices: const [1360],
+          selectedIndex: null,
+          nextVisibleIndices: const [1360, 1361, 1362, 1363],
+        );
+
+        expect(classification.shouldIgnore, isFalse);
+        expect(classification.shouldDispatchImmediately, isTrue);
+      },
+    );
+
+    test('בצורת הדף טוען קישורים רק למפרשים שנבחרו בחלוניות', () async {
+      final repository = _FakeTextBookRepository();
+      await PageShapeSettingsManager.saveConfiguration(
+        'בראשית',
+        {
+          'left': 'אבן עזרא על בראשית',
+          'right': 'תרגום אונקלוס על בראשית',
+          'bottom': 'אברבנאל על תורה',
+          'bottomRight': 'בעל הטורים על בראשית',
+        },
+      );
+      await PageShapeSettingsManager.saveColumnVisibility(
+        'בראשית',
+        {
+          'left': true,
+          'right': true,
+          'bottom': true,
+        },
+        saveAsGlobal: false,
+      );
+
+      final bloc = _createBloc(
+        repository: repository,
+        showPageShapeView: true,
+        commentators: const [
+          'אבן עזרא על בראשית',
+          'תרגום אונקלוס על בראשית',
+          'אברבנאל על תורה',
+          'בעל הטורים על בראשית',
+          'כלי יקר על בראשית',
+          'רש"י על בראשית',
+        ],
+      );
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(
+        repository.lastTargetBookTitles,
+        [
+          'אבן עזרא על בראשית',
+          'תרגום אונקלוס על בראשית',
+          'אברבנאל על תורה',
+          'בעל הטורים על בראשית',
+        ],
+      );
+
+      await bloc.close();
+    });
+
+    test('במצב מפוצל טוען קישורים רק למפרשים הפעילים', () async {
+      final repository = _FakeTextBookRepository();
+      final bloc = _createBloc(
+        repository: repository,
+        showPageShapeView: false,
+        commentators: const [
+          'רש"י על בראשית',
+          'אבן עזרא על בראשית',
+        ],
+      );
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: true,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(
+        repository.lastTargetBookTitles,
+        [
+          'אבן עזרא על בראשית',
+          'רש"י על בראשית',
+        ],
+      );
+
+      await bloc.close();
+    });
+
+    test('במפרשים למטה גלילה טוענת מחדש קישורים גם כשהחלונית סגורה', () async {
+      final repository = _FakeTextBookRepository();
+      final bloc = _createBloc(
+        repository: repository,
+        showPageShapeView: false,
+        commentators: const ['רש"י על בראשית'],
+      );
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(repository.getBookLinksInRangeCalls, 1);
+
+      bloc.add(const UpdateVisibleIndecies([80, 81, 82]));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(repository.getBookLinksInRangeCalls, 2);
+
+      await bloc.close();
+    });
+
+    test(
+      'במפרשים למטה בחירה חוזרת של אותה שורה לא טוענת מחדש כשהחלון כבר מכוסה',
+      () async {
+        final repository = _FakeTextBookRepository();
+        final bloc = _createBloc(
+          repository: repository,
+          showPageShapeView: false,
+          commentators: const ['רש"י על בראשית'],
+        );
+
+        bloc.add(
+          const LoadContent(
+            fontSize: 20,
+            showSplitView: false,
+            removeNikud: false,
+            loadCommentators: false,
+          ),
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(repository.getBookLinksInRangeCalls, 1);
+
+        bloc.add(const UpdateSelectedIndex(12));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(repository.getBookLinksInRangeCalls, 1);
+
+        bloc.add(const UpdateSelectedIndex(12));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(repository.getBookLinksInRangeCalls, 1);
+
+        await bloc.close();
+      },
+    );
+
+    test(
+      'במפרשים למטה שינוי מפרשים טוען את הטווח הנוכחי בלי force מיותר',
+      () async {
+        final repository = _FakeTextBookRepository();
+        final bloc = _createBloc(
+          repository: repository,
+          showPageShapeView: false,
+          commentators: const ['רש"י על בראשית'],
+        );
+
+        bloc.add(
+          const LoadContent(
+            fontSize: 20,
+            showSplitView: false,
+            removeNikud: false,
+            loadCommentators: false,
+          ),
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        bloc.add(const UpdateVisibleIndecies([40, 41, 42]));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(repository.getBookLinksInRangeCalls, 2);
+
+        bloc.add(const UpdateCommentators(['אבן עזרא על בראשית']));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+
+        expect(repository.getBookLinksInRangeCalls, 3);
+        expect(repository.lastStartIndex, 15);
+        expect(repository.lastEndIndex, 92);
+        expect(repository.lastTargetBookTitles, ['אבן עזרא על בראשית']);
+
+        await bloc.close();
+      },
+    );
+
+    test('ToggleLeftPane לא פולט state חדש אם הערך לא השתנה', () async {
+      final repository = _FakeTextBookRepository();
+      final bloc =
+          _createBloc(repository: repository, showPageShapeView: false);
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      var emittedStates = 0;
+      final subscription = bloc.stream.listen((_) {
+        emittedStates++;
+      });
+
+      bloc.add(const ToggleLeftPane(false));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(emittedStates, 0);
+
+      await subscription.cancel();
+      await bloc.close();
+    });
+
+    // ── בדיקות שמירת מצב ניקוד ונעיצה ב-preserveState reload ──
+
+    test(
+      'LoadContent(preserveRemoveNikud:true) שומר ניקוד שהמשתמש שינה ידנית',
+      () async {
+        final repository = _FakeTextBookRepository();
+        final bloc =
+            _createBloc(repository: repository, showPageShapeView: false);
+
+        // טעינה ראשונית עם removeNikud=false
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect((bloc.state as TextBookLoaded).removeNikud, isFalse);
+
+        // המשתמש מפעיל הסרת ניקוד ידנית
+        bloc.add(const ToggleNikud(true));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect((bloc.state as TextBookLoaded).removeNikud, isTrue);
+
+        // רענון בגין שינוי גופן בלבד – מצפה שמצב הניקוד יישמר
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false, // ערך Settings: false
+          preserveState: true,
+          preserveRemoveNikud: true, // שמור את מה שהמשתמש בחר
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(
+          (bloc.state as TextBookLoaded).removeNikud,
+          isTrue,
+          reason: 'שינוי גופן לא אמור לאפס את בחירת הניקוד של המשתמש',
+        );
+
+        await bloc.close();
+      },
+    );
+
+    test(
+      'LoadContent(preserveRemoveNikud:false) מחיל ניקוד חדש מה-Settings',
+      () async {
+        final repository = _FakeTextBookRepository();
+        final bloc =
+            _createBloc(repository: repository, showPageShapeView: false);
+
+        // טעינה ראשונית עם removeNikud=false
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        // המשתמש מפעיל הסרת ניקוד ידנית
+        bloc.add(const ToggleNikud(true));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect((bloc.state as TextBookLoaded).removeNikud, isTrue);
+
+        // רענון בגין שינוי הגדרות ניקוד גלובליות – מצפה להחיל ערך חדש
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false, // ערך Settings החדש: false
+          preserveState: true,
+          preserveRemoveNikud: false, // אל תשמר – החל ערך חדש
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(
+          (bloc.state as TextBookLoaded).removeNikud,
+          isFalse,
+          reason: 'שינוי הגדרות ניקוד גלובלי חייב להחיל את הערך החדש',
+        );
+
+        await bloc.close();
+      },
+    );
+
+    test(
+      'LoadContent(preserveState:true) תמיד שומר pinLeftPane ללא קשר לשינוי הגופן',
+      () async {
+        final repository = _FakeTextBookRepository();
+        final bloc =
+            _createBloc(repository: repository, showPageShapeView: false);
+
+        // Settings: pin-sidebar = false
+        await Settings.setValue<bool>('key-pin-sidebar', false);
+
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect((bloc.state as TextBookLoaded).pinLeftPane, isFalse);
+
+        // המשתמש נועץ את החלונית
+        bloc.add(const TogglePinLeftPane(true));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect((bloc.state as TextBookLoaded).pinLeftPane, isTrue);
+
+        // רענון בגין שינוי גופן – מצפה שהנעיצה תישמר
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          preserveState: true,
+          preserveRemoveNikud: true,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(
+          (bloc.state as TextBookLoaded).pinLeftPane,
+          isTrue,
+          reason: 'שינוי גופן לא אמור לבטל את נעיצת חלונית המפרשים',
+        );
+
+        await bloc.close();
+      },
+    );
+
+    test(
+      'LoadContent(preserveState:true) שומר pinLeftPane גם ברענון הגדרות ניקוד',
+      () async {
+        final repository = _FakeTextBookRepository();
+        final bloc =
+            _createBloc(repository: repository, showPageShapeView: false);
+
+        await Settings.setValue<bool>('key-pin-sidebar', false);
+
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        bloc.add(const TogglePinLeftPane(true));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect((bloc.state as TextBookLoaded).pinLeftPane, isTrue);
+
+        // רענון בגין שינוי הגדרות ניקוד – מצפה שהנעיצה תישמר גם כן
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          preserveState: true,
+          preserveRemoveNikud: false,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(
+          (bloc.state as TextBookLoaded).pinLeftPane,
+          isTrue,
+          reason: 'שינוי הגדרות ניקוד לא אמור לבטל את נעיצת חלונית המפרשים',
+        );
+
+        await bloc.close();
+      },
+    );
+    test('LoadContent מציג preview לפני שטעינת הספר המלא הסתיימה', () async {
+      final repository = _DelayedContentTextBookRepository();
+      final bloc = _createBloc(
+        repository: repository,
+        showPageShapeView: false,
+        quickPreviewLoader: (
+          String title,
+          int currentLine, {
+          int? categoryId,
+          String? fileType,
+        }) async {
+          return 'שורת preview 10\nשורת preview 11';
+        },
+      );
+
+      bloc.add(
+        const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ),
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      var state = bloc.state;
+      expect(state, isA<TextBookLoaded>());
+      expect(
+        (state as TextBookLoaded).content,
+        contains('שורת preview 10'),
+      );
+      expect(repository.getBookContentCalls, 1);
+
+      repository.completeFullContent(
+        List.generate(30, (index) => 'שורה מלאה $index').join('\n'),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      state = bloc.state;
+      expect((state as TextBookLoaded).content.length, 30);
+      expect(state.content.first, 'שורה מלאה 0');
+
+      await bloc.close();
+    });
+
+    group('הדגשה מ-deep link', () {
+      test('ApplyMarkHighlight מגדיר highlightText ו-permanentHighlightLine',
+          () async {
+        final repository = _FakeTextBookRepository();
+        final bloc =
+            _createBloc(repository: repository, showPageShapeView: false);
+
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        bloc.add(const UpdateSearchText(
+          'שאלה ישנה',
+          searchOptions: {},
+          alternativeWords: {},
+          spacingValues: {},
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        bloc.add(const ApplyMarkHighlight(
+          highlightText: 'בראשית',
+          scrollToIndex: 7,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        final state = bloc.state as TextBookLoaded;
+        expect(state.highlightText, 'בראשית');
+        expect(state.searchText, isEmpty);
+        expect(state.searchMode, SearchMode.exact);
+
+        await bloc.close();
+      });
+
+      test('ApplyMarkHighlight עם permanentHighlightLine=null מנקה הדגשה',
+          () async {
+        final repository = _FakeTextBookRepository();
+        final bloc =
+            _createBloc(repository: repository, showPageShapeView: false);
+
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        bloc.add(const ApplyMarkHighlight(
+          highlightText: 'תורה',
+          permanentHighlightLine: 3,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        bloc.add(const ApplyMarkHighlight());
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        final state = bloc.state as TextBookLoaded;
+        expect(state.permanentHighlightLine, isNull);
+
+        await bloc.close();
+      });
+
+      test('ApplyMarkHighlight עם highlightText ריק', () async {
+        final repository = _FakeTextBookRepository();
+        final bloc =
+            _createBloc(repository: repository, showPageShapeView: false);
+
+        bloc.add(const LoadContent(
+          fontSize: 20,
+          showSplitView: false,
+          removeNikud: false,
+          loadCommentators: false,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        bloc.add(const ApplyMarkHighlight(
+          highlightText: '',
+          permanentHighlightLine: 5,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        final state = bloc.state as TextBookLoaded;
+        expect(state.highlightText, '');
+        expect(state.permanentHighlightLine, 5);
+
+        await bloc.close();
+      });
+    });
+  });
+}
+
+/// ממתינה עד שהתנאי מתקיים, או נכשלת ב-timeout עם הודעה ברורה.
+///
+/// קיימים ב-bloc מספר awaits פנימיים (load content → resolve target titles
+/// → repository call), כך ש-`Future.delayed` קבוע לא דטרמיניסטי תחת עומס
+/// (במיוחד בטסט הראשון של הקובץ, לפני JIT warm-up). polling קצר וקצוב
+/// יציב יותר מבלי להאריך את הריצה במקרה הרגיל.
+Future<void> _waitFor(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 5),
+  String description = 'condition',
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('$description not met within $timeout');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+TextBookBloc _createBloc({
+  required TextBookRepository repository,
+  required bool showPageShapeView,
+  List<String> commentators = const [],
+  TextBook? book,
+  Future<String?> Function(
+    String title,
+    int currentLine, {
+    int? categoryId,
+    String? fileType,
+  })? quickPreviewLoader,
+}) {
+  return TextBookBloc(
+    repository: repository,
+    quickPreviewLoader: quickPreviewLoader,
+    initialState: TextBookInitial.named(
+      book ?? TextBook(title: 'בראשית'),
+      10,
+      false,
+      commentators,
+      searchMode: SearchMode.exact,
+      showPageShapeView: showPageShapeView,
+    ),
+    scrollController: ItemScrollController(),
+    positionsListener: ItemPositionsListener.create(),
+  );
+}
+
+class _FakeTextBookRepository extends TextBookRepository {
+  _FakeTextBookRepository() : super(fileSystem: FileSystemData.instance);
+
+  int getBookLinksInRangeCalls = 0;
+  int? lastStartIndex;
+  int? lastEndIndex;
+  List<String>? lastTargetBookTitles;
+
+  @override
+  Future<String> getBookContent(TextBook book) async {
+    return List.generate(40, (index) => 'שורה $index').join('\n');
+  }
+
+  @override
+  Future<BookContentRange?> getBookContentRange(
+    TextBook book, {
+    required int startLine,
+    required int endLine,
+  }) async {
+    final contentLines = List.generate(40, (index) => 'line $index');
+    final normalizedStart = startLine.clamp(0, contentLines.length - 1);
+    final normalizedEnd =
+        endLine.clamp(normalizedStart, contentLines.length - 1);
+    return BookContentRange(
+      startLine: normalizedStart,
+      endLine: normalizedEnd,
+      totalLines: contentLines.length,
+      lines: contentLines.sublist(normalizedStart, normalizedEnd + 1),
+    );
+  }
+
+  @override
+  Future<List<TocEntry>> getTableOfContents(TextBook book) async {
+    return const [];
+  }
+
+  @override
+  Future<List<Link>> getBookLinksInRange(
+    TextBook book, {
+    required int startIndex,
+    required int endIndex,
+    Iterable<String>? targetBookTitles,
+  }) async {
+    getBookLinksInRangeCalls++;
+    lastStartIndex = startIndex;
+    lastEndIndex = endIndex;
+    lastTargetBookTitles = targetBookTitles?.toList();
+    return const [];
+  }
+
+  @override
+  Future<List<String>> getAvailableCommentators(TextBook book) async {
+    return const [];
+  }
+}
+
+class _EmptyContentTextBookRepository extends _FakeTextBookRepository {
+  @override
+  Future<String> getBookContent(TextBook book) async {
+    return '';
+  }
+
+  @override
+  Future<BookContentRange?> getBookContentRange(
+    TextBook book, {
+    required int startLine,
+    required int endLine,
+  }) async {
+    return null;
+  }
+}
+
+class _DelayedContentTextBookRepository extends _FakeTextBookRepository {
+  final Completer<String> _fullContentCompleter = Completer<String>();
+  int getBookContentCalls = 0;
+
+  @override
+  Future<String> getBookContent(TextBook book) async {
+    getBookContentCalls++;
+    return _fullContentCompleter.future;
+  }
+
+  @override
+  Future<BookContentRange?> getBookContentRange(
+    TextBook book, {
+    required int startLine,
+    required int endLine,
+  }) async {
+    return null;
+  }
+
+  void completeFullContent(String content) {
+    if (!_fullContentCompleter.isCompleted) {
+      _fullContentCompleter.complete(content);
+    }
+  }
+}
+
+class _MemoryCacheProvider extends CacheProvider {
+  final Map<String, Object?> _values = {};
+
+  @override
+  Future<void> init() async {}
+
+  @override
+  bool containsKey(String key) => _values.containsKey(key);
+
+  @override
+  Set getKeys() => _values.keys.toSet();
+
+  @override
+  bool? getBool(String key, {bool? defaultValue}) =>
+      _values[key] as bool? ?? defaultValue;
+
+  @override
+  double? getDouble(String key, {double? defaultValue}) =>
+      _values[key] as double? ?? defaultValue;
+
+  @override
+  int? getInt(String key, {int? defaultValue}) =>
+      _values[key] as int? ?? defaultValue;
+
+  @override
+  String? getString(String key, {String? defaultValue}) =>
+      _values[key] as String? ?? defaultValue;
+
+  @override
+  T? getValue<T>(String key, {T? defaultValue}) {
+    final value = _values[key];
+    if (value is T) {
+      return value;
+    }
+    return defaultValue;
+  }
+
+  @override
+  Future<void> remove(String key) async {
+    _values.remove(key);
+  }
+
+  @override
+  Future<void> removeAll() async {
+    _values.clear();
+  }
+
+  @override
+  Future<void> setBool(String key, bool? value) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> setDouble(String key, double? value) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> setInt(String key, int? value) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> setObject<T>(String key, T? value) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    _values[key] = value;
+  }
+}

@@ -1,0 +1,674 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:otzaria/widgets/misc/app_context_menu.dart';
+import 'package:otzaria/widgets/misc/app_popup_menu.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  // ───────────────────────────────────────────────────────────────────────
+  // הקבצים הקשורים לבאג: בעת פתיחת תפריט הקשר, הסימון הוויזואלי של
+  // SelectionArea היה נעלם כשהעכבר נכנס לאזור התפריט. הסיבה: MenuItemButton
+  // ו-SubmenuButton של Flutter קוראים requestFocus() על focusNode פנימי
+  // בריחוף, מה שגורם ל-SelectableRegion להפסיד את הפוקוס ולהפעיל
+  // clearSelection(). כעת שני הסוגים אינם גוזלים פוקוס.
+  // ───────────────────────────────────────────────────────────────────────
+
+  Future<void> openContextMenu(
+    WidgetTester tester, {
+    required List<AppContextMenuEntry> entries,
+  }) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: AppContextMenuRegion(
+              menuBuilder: (_, __) => entries,
+              child: const SizedBox(
+                width: 100,
+                height: 100,
+                child: ColoredBox(color: Colors.amber),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+
+    final regionCenter = tester.getCenter(find.byType(AppContextMenuRegion));
+    await gesture.moveTo(regionCenter);
+    await gesture.down(regionCenter);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+      'MenuItemButton בתפריט הקשר אינו גוזל פוקוס בריחוף - שומר את סימון הטקסט',
+      (tester) async {
+    await openContextMenu(
+      tester,
+      entries: [
+        AppContextMenuEntry(label: 'העתק', onTap: () {}),
+      ],
+    );
+
+    final button = tester.widget<MenuItemButton>(find.byType(MenuItemButton));
+    expect(
+      button.requestFocusOnHover,
+      isFalse,
+      reason:
+          'הריחוף מעל פריט תפריט אסור שיגרור requestFocus, אחרת SelectableRegion '
+          'יקבל focus loss וינקה את הסימון הוויזואלי',
+    );
+  });
+
+  testWidgets(
+      'SubmenuButton בתפריט הקשר משתמש ב-FocusNode שלא יכול לגזול פוקוס',
+      (tester) async {
+    await openContextMenu(
+      tester,
+      entries: [
+        AppContextMenuEntry(
+          label: 'תת-תפריט',
+          children: [AppContextMenuEntry(label: 'פנימי', onTap: () {})],
+        ),
+      ],
+    );
+
+    final submenu = tester.widget<SubmenuButton>(find.byType(SubmenuButton));
+    expect(
+      submenu.focusNode,
+      isNotNull,
+      reason:
+          'SubmenuButton חייב לקבל focusNode חיצוני שנשלוט בו, אחרת יווצר focusNode '
+          'פנימי שיגזול פוקוס בעת ריחוף ובעת פתיחת התת-תפריט',
+    );
+    expect(
+      submenu.focusNode!.canRequestFocus,
+      isFalse,
+      reason:
+          'ה-focusNode של SubmenuButton חייב להיות עם canRequestFocus:false כדי '
+          'שקריאות requestFocus() הפנימיות לא יגזלו פוקוס מ-SelectableRegion',
+    );
+  });
+
+  testWidgets(
+      'ריחוף מעל פריט תפריט הקשר אינו מעביר את primaryFocus מ-FocusNode חיצוני',
+      (tester) async {
+    final externalFocusNode = FocusNode(debugLabel: 'ExternalSelection');
+    addTearDown(externalFocusNode.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              Focus(
+                focusNode: externalFocusNode,
+                child: const SizedBox(width: 50, height: 50),
+              ),
+              Center(
+                child: AppContextMenuRegion(
+                  menuBuilder: (_, __) => [
+                    AppContextMenuEntry(label: 'העתק', onTap: () {}),
+                    AppContextMenuEntry(label: 'גזור', onTap: () {}),
+                  ],
+                  child: const SizedBox(
+                    width: 100,
+                    height: 100,
+                    child: ColoredBox(color: Colors.amber),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    externalFocusNode.requestFocus();
+    await tester.pump();
+    expect(externalFocusNode.hasFocus, isTrue);
+
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+
+    final regionCenter = tester.getCenter(find.byType(AppContextMenuRegion));
+    await gesture.moveTo(regionCenter);
+    await gesture.down(regionCenter);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // ריחוף מעל פריט בתפריט - לפני התיקון היה גורר requestFocus
+    final itemCenter = tester.getCenter(find.text('העתק'));
+    await gesture.moveTo(itemCenter);
+    await tester.pumpAndSettle();
+
+    expect(
+      externalFocusNode.hasFocus,
+      isTrue,
+      reason:
+          'ריחוף מעל פריט בתפריט הקשר אסור לגזול פוקוס מ-FocusNode חיצוני - '
+          'אחרת SelectableRegion יקבל focus loss וינקה את הסימון',
+    );
+  });
+
+  testWidgets(
+      'ריחוף מעל SubmenuButton אינו מעביר את primaryFocus מ-FocusNode חיצוני',
+      (tester) async {
+    final externalFocusNode = FocusNode(debugLabel: 'ExternalSelection');
+    addTearDown(externalFocusNode.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              Focus(
+                focusNode: externalFocusNode,
+                child: const SizedBox(width: 50, height: 50),
+              ),
+              Center(
+                child: AppContextMenuRegion(
+                  menuBuilder: (_, __) => [
+                    AppContextMenuEntry(
+                      label: 'תת-תפריט',
+                      children: [
+                        AppContextMenuEntry(label: 'פנימי', onTap: () {}),
+                      ],
+                    ),
+                  ],
+                  child: const SizedBox(
+                    width: 100,
+                    height: 100,
+                    child: ColoredBox(color: Colors.amber),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    externalFocusNode.requestFocus();
+    await tester.pump();
+    expect(externalFocusNode.hasFocus, isTrue);
+
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+
+    final regionCenter = tester.getCenter(find.byType(AppContextMenuRegion));
+    await gesture.moveTo(regionCenter);
+    await gesture.down(regionCenter);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // ריחוף מעל SubmenuButton - בלי התיקון, פותח את התת-תפריט וגוזל פוקוס.
+    final submenuCenter = tester.getCenter(find.text('תת-תפריט'));
+    await gesture.moveTo(submenuCenter);
+    await tester.pumpAndSettle();
+
+    expect(
+      externalFocusNode.hasFocus,
+      isTrue,
+      reason: 'ריחוף מעל SubmenuButton אסור לגזול פוקוס מ-FocusNode חיצוני, '
+          'גם כשהוא פותח את התת-תפריט',
+    );
+  });
+
+  testWidgets(
+      'ריחוף מעל SubmenuButton פותח את התת-תפריט אחרי השהיה (בלי לחיצה)',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: AppContextMenuRegion(
+              menuBuilder: (_, __) => [
+                AppContextMenuEntry(
+                  label: 'תת-תפריט',
+                  children: [
+                    AppContextMenuEntry(label: 'פנימי', onTap: () {}),
+                  ],
+                ),
+              ],
+              child: const SizedBox(
+                width: 100,
+                height: 100,
+                child: ColoredBox(color: Colors.amber),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // פתיחת תפריט ההקשר עם לחיצה ימנית
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+
+    final regionCenter = tester.getCenter(find.byType(AppContextMenuRegion));
+    await gesture.moveTo(regionCenter);
+    await gesture.down(regionCenter);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(find.text('פנימי'), findsNothing,
+        reason: 'התת-תפריט אמור להיות סגור לפני הריחוף');
+
+    // ריחוף מעל פריט התת-תפריט — אמור לפתוח אותו אחרי השהיית 300ms, בלי לחיצה.
+    // (לפני התיקון: השבתת הפוקוס ביטלה את הפתיחה-בריחוף המובנית של SubmenuButton.)
+    await gesture.moveTo(tester.getCenter(find.text('תת-תפריט')));
+    await tester.pump(const Duration(milliseconds: 550));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('פנימי'),
+      findsOneWidget,
+      reason: 'ריחוף מעל פריט התת-תפריט חייב לפתוח אותו בלי צורך בלחיצה',
+    );
+  });
+
+  testWidgets('מעבר עכבר חולף (פחות מההשהיה) אינו פותח את התת-תפריט',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: AppContextMenuRegion(
+              menuBuilder: (_, __) => [
+                AppContextMenuEntry(
+                  label: 'תת-תפריט',
+                  children: [
+                    AppContextMenuEntry(label: 'פנימי', onTap: () {}),
+                  ],
+                ),
+                AppContextMenuEntry(label: 'פריט רגיל', onTap: () {}),
+              ],
+              child: const SizedBox(
+                width: 100,
+                height: 100,
+                child: ColoredBox(color: Colors.amber),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+
+    final regionCenter = tester.getCenter(find.byType(AppContextMenuRegion));
+    await gesture.moveTo(regionCenter);
+    await gesture.down(regionCenter);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // ריחוף קצר מעל התת-תפריט ויציאה ממנו לפני שההשהיה הסתיימה
+    await gesture.moveTo(tester.getCenter(find.text('תת-תפריט')));
+    await tester.pump(const Duration(milliseconds: 100));
+    await gesture.moveTo(tester.getCenter(find.text('פריט רגיל')));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('פנימי'),
+      findsNothing,
+      reason: 'יציאה מהפריט לפני תום ההשהיה חייבת לבטל את הפתיחה-בריחוף',
+    );
+  });
+
+  testWidgets('גרירה לבחירת טקסט מחוץ לתפריט סוגרת את התפריט', (tester) async {
+    // בדיקה עצמאית — מנהלת את כל ה-gestures ידנית כדי לשלוט בסדר down/up
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: AppContextMenuRegion(
+              menuBuilder: (_, __) => [
+                AppContextMenuEntry(label: 'העתק', onTap: () {}),
+              ],
+              child: const SizedBox(
+                width: 100,
+                height: 100,
+                child: ColoredBox(color: Colors.amber),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // פתיחת התפריט עם לחיצה ימנית
+    final rightGesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await rightGesture.addPointer(location: Offset.zero);
+    addTearDown(rightGesture.removePointer);
+
+    final regionCenter = tester.getCenter(find.byType(AppContextMenuRegion));
+    await rightGesture.moveTo(regionCenter);
+    await rightGesture.down(regionCenter);
+    await tester.pump();
+    await rightGesture.up();
+    await tester.pumpAndSettle();
+
+    expect(find.text('העתק'), findsOneWidget,
+        reason: 'התפריט צריך להיות פתוח לפני הגרירה');
+
+    // מסיר את ה-gesture הימני לפני יצירת ה-gesture השמאלי —
+    // mouse tracker דורש שה-pointer יוסר לפני הוספת pointer חדש מאותו device kind
+    await rightGesture.removePointer();
+
+    // מדמה תחילת גרירה לבחירת טקסט: רק pointer DOWN, ללא UP
+    final leftGesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kPrimaryButton,
+    );
+    await leftGesture.addPointer(location: Offset.zero);
+    addTearDown(leftGesture.removePointer);
+
+    await leftGesture.down(const Offset(10, 10));
+    await tester.pump();
+
+    expect(find.text('העתק'), findsNothing,
+        reason: 'pointer DOWN מחוץ לתפריט (תחילת גרירה) חייב לסגור את התפריט — '
+            'לפני התיקון רק onTap (down+up ללא תנועה) היה סוגר');
+
+    await leftGesture.moveBy(const Offset(50, 0));
+    await tester.pumpAndSettle();
+
+    expect(find.text('העתק'), findsNothing,
+        reason: 'התפריט צריך להישאר סגור גם לאחר המשך הגרירה');
+  });
+
+  testWidgets(
+      'capturedText: פעולת תפריט משתמשת בערך שנלכד בזמן הבנייה, לא בזמן הלחיצה',
+      (tester) async {
+    // ——————————————————————————————————————————————————————————————————————
+    // מדמה את תבנית savedTextAtBuild ב-_buildLine של SimpleTextViewer:
+    //   final savedTextAtBuild = _savedSelectedText;  // נלכד בזמן BUILD
+    //   menuBuilder: (ctx, pos) => _buildContextMenu(..., savedTextAtBuild)
+    //
+    // הסצנריו המבדוק: ה-menuBuilder נבנה כשיש טקסט נבחר. לאחר פתיחת התפריט,
+    // onSelectionChanged(null) מנקה את _savedSelectedText (= liveValue=null).
+    // הפעולה בתפריט חייבת להשתמש בערך שנלכד בזמן הבנייה ולא בערך המנוקה.
+    // ——————————————————————————————————————————————————————————————————————
+    String? capturedInAction;
+    String? liveValue = 'טקסט נבחר';
+    late StateSetter outerSetState;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              outerSetState = setState;
+              final valueAtBuild =
+                  liveValue; // כמו savedTextAtBuild ב-_buildLine
+              return AppContextMenuRegion(
+                menuBuilder: (_, __) => [
+                  AppContextMenuEntry(
+                    label: 'העתק',
+                    enabled: valueAtBuild != null,
+                    onTap: () => capturedInAction = valueAtBuild,
+                  ),
+                ],
+                child: const SizedBox(
+                  width: 200,
+                  height: 200,
+                  child: ColoredBox(color: Colors.amber),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // פתיחת תפריט הקשר — בונה entries עם valueAtBuild = 'טקסט נבחר'
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+
+    final regionCenter = tester.getCenter(find.byType(AppContextMenuRegion));
+    await gesture.moveTo(regionCenter);
+    await gesture.down(regionCenter);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // מדמה onSelectionChanged(null) שמנקה את _savedSelectedText אחרי פתיחת התפריט
+    outerSetState(() => liveValue = null);
+    await tester.pump();
+
+    // לחיצה על הפריט בתפריט — חייב להשתמש בערך שנלכד בזמן הבנייה
+    await tester.tap(find.text('העתק'));
+    await tester.pumpAndSettle();
+
+    expect(
+      capturedInAction,
+      'טקסט נבחר',
+      reason: 'הפעולה חייבת להשתמש ב-capturedText שנלכד בזמן הבנייה, '
+          'גם אחרי ניקוי הערך ע"י onSelectionChanged(null)',
+    );
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // openMenuAt — פתיחה פרוגרמטית (משמש ל-long press ב-PDF)
+  // ───────────────────────────────────────────────────────────────────────
+
+  testWidgets(
+      'AppContextMenuRegionState נגישה דרך GlobalKey ומאפשרת openMenuAt',
+      (tester) async {
+    final key = GlobalKey<AppContextMenuRegionState>();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AppContextMenuRegion(
+            key: key,
+            menuBuilder: (_, __) => [
+              AppContextMenuEntry(label: 'העתק', onTap: () {}),
+            ],
+            child: const SizedBox(
+              width: 200,
+              height: 200,
+              child: ColoredBox(color: Colors.amber),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(key.currentState, isNotNull,
+        reason: 'AppContextMenuRegionState חייב להיות נגיש דרך GlobalKey');
+
+    await key.currentState!.openMenuAt(const Offset(100, 100));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('העתק'),
+      findsOneWidget,
+      reason: 'openMenuAt חייב לפתוח את התפריט עם הפריטים שנבנו',
+    );
+  });
+
+  testWidgets('openMenuAt: לחיצה על פריט מפעילה את onTap ומכסה את התפריט',
+      (tester) async {
+    final key = GlobalKey<AppContextMenuRegionState>();
+    var tapped = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AppContextMenuRegion(
+            key: key,
+            menuBuilder: (_, __) => [
+              AppContextMenuEntry(label: 'פעולה א', onTap: () => tapped = true),
+              AppContextMenuEntry(label: 'פעולה ב', onTap: () {}),
+            ],
+            child: const SizedBox(
+              width: 200,
+              height: 200,
+              child: ColoredBox(color: Colors.amber),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await key.currentState!.openMenuAt(const Offset(100, 100));
+    await tester.pumpAndSettle();
+
+    expect(find.text('פעולה א'), findsOneWidget);
+    expect(find.text('פעולה ב'), findsOneWidget);
+
+    await tester.tap(find.text('פעולה א'));
+    await tester.pumpAndSettle();
+
+    expect(tapped, isTrue,
+        reason: 'לחיצה על פריט אחרי openMenuAt חייבת להפעיל את ה-onTap שלו');
+    expect(find.text('פעולה א'), findsNothing,
+        reason: 'התפריט חייב להיסגר לאחר בחירת פריט');
+  });
+
+  testWidgets(
+      'childrenRefreshStream: פעימה מסירה שורה מתת-התפריט בלי לסגור אותו',
+      (tester) async {
+    // משחזר את רשימת "כרטיסיות פתוחות": לחיצה על X מסירה כרטיסייה ממקור
+    // הנתונים, פעימת הסטרים בונה מחדש את תת-התפריט והשורה נעלמת — התפריט נשאר.
+    final controller = StreamController<Object?>.broadcast();
+    addTearDown(controller.close);
+    final tabs = ['ראב"ד', 'עירובין'];
+    final key = GlobalKey<AppContextMenuRegionState>();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AppContextMenuRegion(
+            key: key,
+            menuBuilder: (_, __) => [
+              AppContextMenuEntry(
+                label: 'כרטיסיות פתוחות',
+                childrenRefreshStream: controller.stream,
+                childrenBuilder: () => tabs
+                    .map((t) => AppContextMenuEntry(
+                          label: t,
+                          onTap: () {},
+                          trailing: IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () {
+                              tabs.remove(t);
+                              controller.add(null);
+                            },
+                          ),
+                        ))
+                    .toList(),
+              ),
+            ],
+            child: const SizedBox(
+              width: 200,
+              height: 200,
+              child: ColoredBox(color: Colors.amber),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await key.currentState!.openMenuAt(const Offset(100, 100));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('כרטיסיות פתוחות'));
+    await tester.pumpAndSettle();
+    expect(find.text('ראב"ד'), findsOneWidget);
+    expect(find.text('עירובין'), findsOneWidget);
+
+    // לחיצה על ה-X של "ראב"ד" — מסירה אותו ופולטת בסטרים
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('ראב"ד'), findsNothing,
+        reason: 'שורת הכרטיסייה שנסגרה חייבת להיעלם מתת-התפריט');
+    expect(find.text('עירובין'), findsOneWidget,
+        reason: 'שאר הכרטיסיות נשארות');
+    expect(find.text('כרטיסיות פתוחות'), findsOneWidget,
+        reason: 'התפריט נשאר פתוח — רק השורה הוסרה');
+  });
+
+  testWidgets('openMenuAt: קריאה כפולה אינה פותחת שני תפריטים', (tester) async {
+    final key = GlobalKey<AppContextMenuRegionState>();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AppContextMenuRegion(
+            key: key,
+            menuBuilder: (_, __) => [
+              AppContextMenuEntry(label: 'פריט', onTap: () {}),
+            ],
+            child: const SizedBox(
+              width: 200,
+              height: 200,
+              child: ColoredBox(color: Colors.amber),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await key.currentState!.openMenuAt(const Offset(100, 100));
+    await tester.pumpAndSettle();
+    expect(find.text('פריט'), findsOneWidget);
+
+    // פתיחה שנייה — אמור להחליף את הקיים ולא ליצור כפול
+    await key.currentState!.openMenuAt(const Offset(100, 100));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('פריט'),
+      findsOneWidget,
+      reason: 'קריאה כפולה ל-openMenuAt לא אמורה לפתוח שני תפריטים',
+    );
+  });
+}

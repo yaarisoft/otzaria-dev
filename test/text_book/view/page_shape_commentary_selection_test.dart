@@ -1,0 +1,144 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:otzaria/text_book/view/page_shape/utils/page_shape_commentary_selection.dart';
+
+void main() {
+  group('Page shape remaining commentators', () {
+    test('returns all commentators when no dedicated slots are chosen', () {
+      final commentators = resolveRemainingPageShapeCommentators(
+        availableCommentators: const ['רש"י', 'תוספות', 'רמב"ן'],
+        excludedCommentators: const [],
+      );
+
+      expect(commentators, ['רש"י', 'תוספות', 'רמב"ן']);
+    });
+
+    test('excludes commentators already shown in other slots', () {
+      final commentators = resolveRemainingPageShapeCommentators(
+        availableCommentators: const ['רש"י', 'תוספות', 'רמב"ן', 'רא"ש'],
+        excludedCommentators: const ['רש"י', 'רמב"ן', 'רא"ש'],
+      );
+
+      expect(commentators, ['תוספות']);
+    });
+
+    test('formats special selection with a user-facing label', () {
+      expect(
+        formatPageShapeCommentatorSelection(
+          pageShapeRemainingCommentatorsValue,
+        ),
+        pageShapeRemainingCommentatorsLabel,
+      );
+    });
+
+    test('encodes and decodes explicit multi selection', () {
+      final encoded = encodePageShapeCommentatorsSelection(
+        const ['רש"י', 'תוספות', 'רש"י'],
+      );
+
+      expect(isPageShapeMultiCommentatorsValue(encoded), isTrue);
+      expect(
+        decodePageShapeCommentatorsSelection(encoded),
+        ['רש"י', 'תוספות'],
+      );
+    });
+
+    test('preserves explicit multi mode without initial selection', () {
+      final encoded = encodePageShapeCommentatorsSelection(
+        const [],
+        forceMultipleMode: true,
+      );
+
+      expect(encoded, pageShapeMultipleCommentatorsModeValue);
+      expect(isPageShapeMultipleCommentatorsMode(encoded), isTrue);
+      expect(
+        resolvePageShapeSelectedCommentators(
+          selection: encoded,
+          availableCommentators: const ['רש"י', 'תוספות'],
+        ),
+        isEmpty,
+      );
+    });
+
+    test('resolves explicit multi selection against available commentators',
+        () {
+      final encoded = encodePageShapeCommentatorsSelection(
+        const ['רש"י', 'רמב"ן'],
+      );
+
+      final resolved = resolvePageShapeSelectedCommentators(
+        selection: encoded,
+        availableCommentators: const ['רש"י על ברכות', 'תוספות', 'רמב"ן'],
+      );
+
+      expect(resolved, ['רש"י על ברכות', 'רמב"ן']);
+    });
+
+    test(
+        'does not keep multiple mode when no selected commentator is available',
+        () {
+      final encoded = encodePageShapeCommentatorsSelection(
+        const ['רש"י'],
+        forceMultipleMode: true,
+      );
+
+      expect(
+        resolvePageShapeCommentatorSelection(
+          selection: encoded,
+          availableCommentators: const ['תוספות', 'רמב"ן'],
+        ),
+        isNull,
+      );
+    });
+
+    test('keeps multiple mode when one selected commentator still matches', () {
+      final encoded = encodePageShapeCommentatorsSelection(
+        const ['רש"י'],
+        forceMultipleMode: true,
+      );
+
+      final resolved = resolvePageShapeCommentatorSelection(
+        selection: encoded,
+        availableCommentators: const ['רש"י על ברכות', 'תוספות'],
+      );
+
+      expect(isPageShapeMultipleCommentatorsMode(resolved), isTrue);
+      expect(
+        decodePageShapeCommentatorsSelection(resolved),
+        ['רש"י על ברכות'],
+      );
+    });
+
+    test('keeps legacy remaining selection compatible', () {
+      final resolved = resolvePageShapeSelectedCommentators(
+        selection: pageShapeRemainingCommentatorsValue,
+        availableCommentators: const ['רש"י', 'תוספות', 'רמב"ן', 'רא"ש'],
+        excludedCommentators: const ['רש"י', 'רמב"ן'],
+      );
+
+      expect(resolved, ['תוספות', 'רא"ש']);
+    });
+
+    test('מחזיר את המפרשים שמוצגים בפועל בצורת הדף', () {
+      final displayed = resolvePageShapeDisplayedCommentators(
+        leftSelection: 'אבן עזרא על בראשית',
+        rightSelection: 'תרגום אונקלוס על בראשית',
+        bottomSelection: 'אברבנאל על תורה',
+        bottomRightSelection: 'בעל הטורים על בראשית',
+        availableCommentators: const [
+          'אבן עזרא על בראשית',
+          'תרגום אונקלוס על בראשית',
+          'אברבנאל על תורה',
+          'בעל הטורים על בראשית',
+          'רש"י על בראשית',
+        ],
+      );
+
+      expect(displayed, [
+        'אבן עזרא על בראשית',
+        'תרגום אונקלוס על בראשית',
+        'אברבנאל על תורה',
+        'בעל הטורים על בראשית',
+      ]);
+    });
+  });
+}

@@ -1,0 +1,258 @@
+/* a representation of the library , every entry could be a category or a book, and a category can
+contain other categories and books */
+
+import 'package:otzaria/models/books.dart';
+
+/// Represents a category in the library.
+///
+/// A category in the library can contain other categories and books.
+/// It has a [title], [subCategories], [books], and a [parent] category.
+/// The [title] is a string representing the name of the category.
+/// The [subCategories] is a list of categories that are contained in this category.
+/// The [books] is a list of books that are contained in this category.
+/// The [parent] is a pointer to the parent category. the top level category's parent is the library itself
+///
+/// The [description], [shortDescription], and [order] properties retrieve additional
+/// information about the category from [Data.metadata].
+class Category {
+  String title;
+
+  /// A description of the category, obtained from [Data.metadata].
+  String description;
+
+  /// A short description of the category, obtained from [Data.metadata].
+  String shortDescription;
+
+  /// The order of the category, obtained from [Data.metadata].
+  /// Defaults to 999 if no order is specified for this category.
+  int order;
+
+  /// returns the path of this category e.g תנך/ראשונים/רשי/תורה
+  String get path {
+    if (title == 'ספריית אוצריא') {
+      return '/';
+    }
+    String path = title;
+    Category? parent = this.parent;
+    while (parent != null && parent.title != 'ספריית אוצריא') {
+      path = '${parent.title}/$path';
+      parent = parent.parent;
+    }
+    return '/$path';
+  }
+
+  ///the list of sub categories that are contained in this category
+  List<Category> subCategories;
+
+  /// the list of books that are contained in this category
+  List<Book> books;
+
+  /// A pointer to the parent category, or null if this is a top level category.
+  Category? parent;
+
+  ///returns all the books in this category and its subcategories
+  List<Book> getAllBooks() {
+    List<Book> books = [];
+    books.addAll(this.books);
+    for (Category category in subCategories) {
+      books.addAll(category.getAllBooks());
+    }
+    return books;
+  }
+
+  List<Category> getAllCategories() {
+    List<Category> categories = [];
+    categories.addAll(subCategories);
+    for (Category category in subCategories) {
+      categories.addAll(category.getAllCategories());
+    }
+    return categories;
+  }
+
+  List<dynamic> getAllBooksAndCategories() {
+    List<dynamic> booksAndCategories = [];
+    booksAndCategories.addAll(getAllBooks());
+    booksAndCategories.addAll(getAllCategories());
+    return booksAndCategories;
+  }
+
+  /// Initialize a new [Category] instance.
+  ///
+  /// The [title] is the name of the category, [subCategories] are the categories
+  /// that are contained in this category, [books] are the books that are contained
+  /// in this category, and [parent] is the parent category.
+  Category({
+    required this.title,
+    required this.description,
+    required this.shortDescription,
+    required this.order,
+    required this.subCategories,
+    required this.books,
+    required this.parent,
+  });
+}
+
+/// Represents a library of categories and books.
+///
+/// A library is a top level category that contains other categories.
+/// It has a [title], a list of [subCategories], and a list of [books].
+/// The [parent] of a library is the library itself.
+class Library extends Category {
+  /// Initialize a new [Library] instance.
+  ///
+  /// The [categories] parameter is a list of categories that are contained in
+  /// this library.
+  Library({required List<Category> categories})
+      : super(
+            title: 'ספריית אוצריא',
+            description: '',
+            shortDescription: '',
+            order: 0,
+            subCategories: categories,
+            books: [],
+            parent: null) {
+    parent = this;
+  }
+
+  /// מחפש TextBook לפי כותרת ו-categoryId.
+  ///
+  /// מחפש התאמה מדויקת לפי categoryId (אם סופק), עם fallback לפי שם בלבד.
+  /// שימושי כשצריך למצוא TextBook שמתאים לספר PDF עם אותו שם.
+  TextBook? findTextBookByTitleAndCategory(
+    String title, {
+    int? categoryId,
+  }) {
+    TextBook? result;
+    for (final candidate in getAllBooks()) {
+      if (candidate is! TextBook) continue;
+      if (candidate.title != title) continue;
+      if (categoryId != null && candidate.categoryId != categoryId) {
+        continue;
+      }
+      result = candidate;
+      break;
+    }
+    return result ?? findBookByTitle(title, TextBook) as TextBook?;
+  }
+
+  /// Finds a book by its title in the library.
+  ///
+  /// Searches through all books in the library and its subcategories
+  /// for a book with the specified title.
+  ///
+  /// Returns the first matching [Book] or null if no book is found.
+  Book? findBookByTitle(String title, Type? type) {
+    List<Book> allBooks = getAllBooks();
+    try {
+      if (type == null) {
+        return allBooks.firstWhere((book) => book.title == title);
+      }
+      return allBooks.firstWhere(
+          (book) => book.title == title && book.runtimeType == type);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// מחפש ספר נלווה (Companion Book) כמו גרסת PDF לגרסת טקסט או להיפך.
+  /// החיפוש מתבצע תחילה תחת אותה קטגוריה בה נמצא הספר המקורי.
+  /// אם לא נמצא - נופל לחיפוש גלובלי עם מניעת התנגשויות (ירושלמי <-> בבלי כדוגמה).
+  Book? getCompanionBook(Book book, Type companionType) {
+    final normalizedTitle = _normalizeTitle(book.title);
+
+    // 1. חיפוש באותה קטגוריה בדיוק:
+    if (book.category != null) {
+      final companion = book.category!.books
+          .where((b) =>
+              _normalizeTitle(b.title) == normalizedTitle &&
+              b.runtimeType == companionType)
+          .firstOrNull;
+
+      if (companion != null) return companion;
+    }
+
+    // 2. חיפוש גלובלי (מאפשר התאמה לפי נרמול הכותרת כפי שמקובל):
+    final candidates = getAllBooks()
+        .where((b) =>
+            b.runtimeType == companionType &&
+            _normalizeTitle(b.title) == normalizedTitle)
+        .toList();
+
+    // סינון התנגשויות ידועות (ירושלמי <-> בבלי)
+    final filtered = candidates.where((candidate) {
+      final bookCat = book.categoryPath ??
+          book.heCategories ??
+          (book is FileBook ? book.path : '');
+      final candCat = candidate.categoryPath ??
+          candidate.heCategories ??
+          (candidate is FileBook ? candidate.path : '');
+
+      if (bookCat.contains('ירושלמי') && candCat.contains('בבלי')) return false;
+      if (bookCat.contains('בבלי') && candCat.contains('ירושלמי')) return false;
+      return true;
+    }).toList();
+
+    return filtered.firstOrNull;
+  }
+
+  /// מחפש ספר לפי כותרת עם חיפוש גמיש יותר.
+  ///
+  /// אם לא נמצא התאמה מדויקת, מנסה למצוא ספר עם כותרת דומה:
+  /// - מסיר רווחים מיותרים
+  /// - מתעלם מהבדלי גרשיים וסימני פיסוק
+  /// - מחפש התאמה חלקית
+  ///
+  /// [title] - כותרת הספר לחיפוש
+  /// [type] - סוג הספר (למשל PdfBook, TextBook)
+  /// מחזיר את הספר הראשון שנמצא או null
+  Book? findBookByTitleFlexible(String title, Type? type) {
+    List<Book> allBooks = getAllBooks();
+
+    // ניסיון ראשון: חיפוש מדויק
+    try {
+      if (type == null) {
+        return allBooks.firstWhere((book) => book.title == title);
+      }
+      return allBooks.firstWhere(
+          (book) => book.title == title && book.runtimeType == type);
+    } catch (e) {
+      // לא נמצא - ממשיכים לחיפוש גמיש
+    }
+
+    // נרמול הכותרת לחיפוש
+    String normalizedTitle = _normalizeTitle(title);
+
+    // חיפוש עם נרמול
+    List<Book> candidates = allBooks.where((book) {
+      if (type != null && book.runtimeType != type) return false;
+      return _normalizeTitle(book.title) == normalizedTitle;
+    }).toList();
+
+    if (candidates.isNotEmpty) {
+      return candidates.first;
+    }
+
+    // חיפוש חלקי - האם הכותרת מכילה או מוכלת
+    candidates = allBooks.where((book) {
+      if (type != null && book.runtimeType != type) return false;
+      String bookNormalized = _normalizeTitle(book.title);
+      return bookNormalized.contains(normalizedTitle) ||
+          normalizedTitle.contains(bookNormalized);
+    }).toList();
+
+    return candidates.isNotEmpty ? candidates.first : null;
+  }
+
+  /// מנרמל כותרת לצורך השוואה
+  String _normalizeTitle(String title) {
+    return title
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ') // רווחים מרובים לרווח אחד
+        .replaceAll('"', '')
+        .replaceAll("'", '')
+        .replaceAll('״', '')
+        .replaceAll('׳', '')
+        .replaceAll('<', '')
+        .replaceAll('>', '');
+  }
+}

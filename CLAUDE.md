@@ -1,0 +1,677 @@
+# AI Agent Guidelines for Otzaria
+
+## CRITICAL: Communication Language
+**ALWAYS respond in Hebrew (עברית)!** This includes:
+- All answers and explanations
+- Your thinking process
+- Error messages and debugging info
+- Only code/comments can be in English when appropriate
+
+## Mandatory Workflow
+1. **Plan** - Create detailed action plan before execution
+2. **Execute** - Step by step until completion
+3. **Validate** - Run `flutter analyze` after EVERY change
+4. **Fix ALL errors before proceeding to next step**
+5. **Never skip validation - errors compound quickly!**
+
+## Bug Fix Workflow (MANDATORY)
+
+**Primary rule: Investigate first, ask only if you truly must.**
+
+Before writing any fix, perform the following steps **on your own** without asking the user:
+
+1. **Understand the symptom** - What did the user report? If critical details are missing that are needed to *execute* the fix (not to analyze) - ask everything **in a single message**.
+2. **Investigate git** - Run `git log --oneline -20` and check commits that touched relevant code.
+3. **Read the code** - Read the code before proposing any fix. Don't assume, know.
+4. **Identify the root cause** - If found, explain to the user what caused the bug before fixing it.
+
+### Decision Tree
+
+```
+User reports bug
+       │
+       ▼
+  Investigate first:
+  git log + read code
+       │
+       ▼
+ Root cause found?
+   ┌───┴───┐
+  YES      NO
+   │           │
+   ▼           ▼
+Apply MINIMAL  Ask user ONE message
+fix & explain  with ALL missing info
+               then investigate again
+```
+
+### Fix Philosophy - CRITICAL
+
+**Bug fix ≠ adding code!**
+
+- **FIRST** - try to **remove** or **revert** code that caused the bug
+- **SECOND** - try to **change** existing logic minimally
+- **LAST RESORT** - add new code, only if truly necessary
+- Adding more code to work around a bug = introducing future bugs
+
+### Red Flags - Stop and Ask
+
+If you find yourself about to:
+- Add a `try/catch` to silence an error → find out *why* the error occurs first
+- Add a null check that "shouldn't be needed" → find out *why* it's null
+- Add a workaround flag/boolean → reconsider the root cause
+- Write more than ~15 lines to fix a single bug → something is wrong, reassess
+
+## Architecture
+
+### Design Patterns
+- **BLoC Pattern** - State management (every feature needs: bloc/event/state)
+- **Repository Pattern** - Separates data access from business logic
+- **Provider** - For dependency injection across the app
+
+### Feature Structure (MUST follow)
+```
+lib/feature_name/
+├── bloc/
+│   ├── feature_bloc.dart      # Business logic
+│   ├── feature_event.dart     # User actions/events
+│   └── feature_state.dart     # UI states
+├── models/
+│   └── feature_model.dart     # Data models
+├── repository/
+│   └── feature_repository.dart # Data layer
+└── view/
+    ├── feature_screen.dart    # Main screen
+    └── widgets/               # Feature-specific widgets
+```
+
+### Key Code Locations
+```
+lib/
+├── data/repository/
+│   └── books_repository.dart          # Central books management
+├── models/
+│   ├── books.dart                     # Book model (title, path, etc)
+│   └── app_model.dart                 # Main app state
+├── widgets/
+│   ├── rtl_text_field.dart           # RTL text input (USE THIS!)
+│   └── [other shared widgets]
+├── core/
+│   └── scaffold_messenger.dart        # UiSnack for messages
+├── search/
+│   ├── bloc/                          # Search state management
+│   └── search_repository.dart         # Search engine
+├── settings/
+│   ├── settings_repository.dart       # App settings
+│   └── bloc/
+├── bookmarks/repository/              # Bookmarks system
+├── history/                           # Reading history
+├── personal_notes/                    # User notes feature
+├── pdf_book/                          # PDF viewer screens
+├── text_book/                         # Text viewer screens
+└── utils/
+    └── open_book.dart                 # Book opening logic
+```
+
+
+## MANDATORY UI Components
+
+### 1. Icons - ONLY from `fluentui_system_icons`
+```dart
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+
+// Examples:
+Icon(FluentIcons.search_24_regular)
+Icon(FluentIcons.book_24_filled)
+Icon(FluentIcons.settings_24_regular)
+```
+**Never use:**
+- Material Icons
+- Cupertino Icons
+- Custom icon fonts
+- Random icon packages
+
+### 2. User Messages - ONLY via `UiSnack`
+```dart
+import 'package:otzaria/core/scaffold_messenger.dart';
+
+UiSnack.show('הפעולה בוצעה');              // Success
+UiSnack.showError('שגיאה בביצוע');         // Error
+UiSnack.show(UiSnack.textCopied);          // Pre-defined message
+```
+**Never use:**
+- `ScaffoldMessenger.of(context).showSnackBar()`
+- Custom snackbar widgets
+- Toast packages
+- Alert dialogs for simple messages
+
+### 3. Text Input - ONLY `RtlTextField`
+```dart
+import 'package:otzaria/widgets/rtl_text_field.dart';
+
+RtlTextField(
+  controller: _controller,
+  decoration: InputDecoration(labelText: 'חיפוש'),
+  onSubmitted: (value) => _handleSearch(),
+  autofocus: true,
+)
+```
+**NEVER use regular `TextField`** - it breaks RTL support!
+
+### 4. Dialogs - ONLY from `custom_ui_components`
+```dart
+import 'package:otzaria/widgets/widgets_exports.dart';
+
+// דיאלוג עם כפתור אחד (אישור בלבד)
+showSingleActionDialog(
+  context: context,
+  title: 'כותרת',
+  content: 'תוכן הדיאלוג',
+  confirmText: 'אישור',
+);
+
+// דיאלוג עם שני כפתורים (ביטול ואישור)
+showTwoActionsDialog(
+  context: context,
+  title: 'כותרת',
+  content: 'תוכן הדיאלוג',
+  cancelText: 'ביטול',
+  confirmText: 'אישור',
+);
+
+// דיאלוג אזהרה (המשתמש צריך לבטל באופן אידיאלי)
+showWarningDialog(
+  context: context,
+  title: 'אזהרה',
+  content: 'פעולה זו היא סופית',
+  subtitle: 'שים לב שלא ניתן לבטל פעולה זו',  // טקסט באדום
+  cancelText: 'ביטול',
+  confirmText: 'המשך',
+);
+```
+
+**Dialog Styling Rules (CRITICAL):**
+- **SingleActionDialog**: כפתור אחד - FilledButton (primary/onPrimary)
+- **TwoActionsDialog**: 
+  - Cancel = FilledButton.tonal (surfaceContainerHighest/onSurface)
+  - Confirm = FilledButton (primary/onPrimary)
+- **WarningDialog**: 
+  - Cancel = FilledButton (primary/onPrimary) - recommended (safe choice)
+  - Confirm = TextButton (transparent background, error text color) - dangerous
+  - Subtitle = error color (red)
+
+**Never use:**
+- `showDialog` with custom `AlertDialog` directly
+- Material `SimpleDialog`
+- Custom dialog widgets without the standard styling
+- Hardcoded colors (Colors.red, Colors.blue, etc.)
+
+### 5. Action Buttons - ONLY from `custom_ui_components`
+```dart
+import 'package:otzaria/widgets/widgets_exports.dart';
+
+// כפתור לפעולה מומלצת (Primary style)
+RecommendedActionButton(
+  text: 'שנה מיקום',
+  onPressed: () => _changeLocation(),
+  isLoading: false,  // אופציונלי - להצגת אינדיקטור טעינה
+);
+
+// כפתור לפעולה ניטרלית/לא מומלצת (Tonal style)
+NeutralActionButton(
+  text: 'איפוס',
+  onPressed: () => _resetSettings(),
+  isLoading: false,  // אופציונלי - להצגת אינדיקטור טעינה
+);
+```
+
+**Button Styling Rules (CRITICAL):**
+- **RecommendedActionButton**: FilledButton (primary background, onPrimary text)
+- **NeutralActionButton**: FilledButton.tonal (surfaceContainerHighest background, onSurface text)
+- **NEVER use hardcoded colors** - always use `Theme.of(context).colorScheme`
+
+**When to use which button:**
+- `RecommendedActionButton` - recommended actions (change settings, choose location, update, add)
+- `NeutralActionButton` - neutral or dangerous actions (reset, delete, remove, stop)
+
+**Never use:**
+- `ElevatedButton`, `TextButton`, `OutlinedButton` directly
+- Custom button widgets without the standard styling
+- Material `IconButton` for primary actions
+- Hardcoded colors
+
+### 6. Settings Cards - ONLY `SettingsCard`
+```dart
+import 'package:otzaria/settings/settings_card.dart';
+
+SettingsCard(
+  title: 'כותרת הקטגוריה',
+  subtitle: 'תיאור אופציונלי',  // אופציונלי
+  children: [
+    ListTile(...),
+    // Divider מתווסף אוטומטית בין פריטים
+    SwitchListTile(...),
+  ],
+);
+```
+
+**Card Styling Rules:**
+- Title: titleMedium, bold, primary color
+- Subtitle: bodySmall, onSurfaceVariant color (optional)
+- Card: surface color, rounded corners (20), subtle border
+- Dividers: Automatic between children, surfaceContainerHighest color, thickness 1.5
+
+**Hover Effects:**
+- Remove hover from ListTile rows containing action buttons: `hoverColor: Colors.transparent`
+- Hover should ONLY appear on the action buttons themselves
+- This prevents double-hover effect and improves UX
+
+### 8. Color Overrides — FORBIDDEN outside `lib/theme/`
+
+**NEVER add the following anywhere outside `lib/theme/`:**
+- `hoverColor` on `InkWell` / `ListTile` / any widget (except `Colors.transparent` on ListTile with action buttons)
+- `splashColor` on any widget
+- `overlayColor` on any widget
+- `.withValues(alpha: ...)` — color transparency overrides
+
+**Why:** These were used to work around a dark-mode color bug (fixed in commit f938a1860 via `ColorScheme.fromSeed`). Now the theme computes all interaction colors correctly. Adding them manually breaks theme consistency and will break again when themes change.
+
+**If you need to define a custom interaction color or transparency:**
+→ Define it in `lib/theme/app_theme_data.dart` or `lib/theme/app_surfaces.dart`, not in feature files.
+
+**Exceptions (the only allowed uses outside `lib/theme/`):**
+- `hoverColor: Colors.transparent` on a `ListTile` that contains action buttons in its trailing/leading (prevents double-hover)
+- `BoxShadow` colors with `.withValues(alpha: ...)` — shadows require transparency by nature
+- Loading overlays / semi-transparent backgrounds that are structural (not interaction feedback)
+
+### 7. Segmented Settings - ONLY `SegmentedSettingsTile`
+```dart
+import 'package:otzaria/widgets/widgets_exports.dart';
+
+// הגדרה עם 2-4 אפשרויות
+SegmentedSettingsTile<String>(
+  icon: FluentIcons.text_font_info_24_regular,
+  title: 'הצגת הניקוד',
+  subtitle: 'הניקוד יוצג בכל הספרים',
+  options: const [
+    SegmentOption(value: 'always', label: 'הצג תמיד'),
+    SegmentOption(value: 'tanach_only', label: 'הצג בתנ"ך'),
+    SegmentOption(value: 'never', label: 'אל תציג'),
+  ],
+  currentValue: nikudDisplayMode,
+  onChanged: (value) {
+    // עדכון ה-BLoC
+  },
+);
+```
+
+**When to use SegmentedSettingsTile:**
+- Settings with 2-4 mutually exclusive options
+- When the user needs to pick exactly one value from a small set
+- Modern alternative to a RadioButton group or multiple SwitchListTiles
+
+**Styling:**
+- Selected: primary color with 20% opacity background
+- Unselected: card color background
+- Rounded corners (8)
+- Fits in single row within SettingsCard
+
+**Title can be:**
+- String - plain text
+- Widget - for advanced styling (e.g. RichText with mixed colors)
+
+**Never use:**
+- RadioButton groups for 2-4 options
+- Multiple SwitchListTile for mutually exclusive options
+- Custom segmented button implementations
+
+## Code Guidelines
+
+### RTL Support (Critical!)
+Every Hebrew text MUST have:
+```dart
+Text(
+  'טקסט עברי',
+  textDirection: TextDirection.rtl,  // REQUIRED!
+)
+```
+- Use `RtlTextField` for all text inputs
+- Test UI with Hebrew text before committing
+- All forms, dialogs, and lists must support RTL
+
+### BLoC Pattern Implementation
+```dart
+// 1. Events - User actions
+sealed class FeatureEvent extends Equatable {
+  const FeatureEvent();
+}
+
+class LoadDataEvent extends FeatureEvent {
+  const LoadDataEvent();
+  @override
+  List<Object> get props => [];
+}
+
+// 2. States - UI states
+sealed class FeatureState extends Equatable {
+  const FeatureState();
+}
+
+class InitialState extends FeatureState {
+  @override
+  List<Object> get props => [];
+}
+
+class LoadingState extends FeatureState {
+  @override
+  List<Object> get props => [];
+}
+
+class LoadedState extends FeatureState {
+  final Data data;
+  const LoadedState(this.data);
+  @override
+  List<Object> get props => [data];
+}
+
+// 3. Bloc - Logic
+class FeatureBloc extends Bloc<FeatureEvent, FeatureState> {
+  final FeatureRepository repository;
+  
+  FeatureBloc({required this.repository}) : super(InitialState()) {
+    on<LoadDataEvent>(_onLoadData);
+  }
+  
+  Future<void> _onLoadData(
+    LoadDataEvent event,
+    Emitter<FeatureState> emit,
+  ) async {
+    emit(LoadingState());
+    try {
+      final data = await repository.fetchData();
+      emit(LoadedState(data));
+    } catch (e) {
+      emit(ErrorState(e.toString()));
+      UiSnack.showError('שגיאה: ${e.toString()}');
+    }
+  }
+}
+```
+
+### Repository Pattern
+```dart
+class FeatureRepository {
+  final DataSource dataSource;  // Could be API, DB, file system
+  
+  FeatureRepository({required this.dataSource});
+  
+  Future<List<Item>> getItems() async {
+    try {
+      final rawData = await dataSource.fetch();
+      return rawData.map((e) => Item.fromJson(e)).toList();
+    } catch (e) {
+      throw RepositoryException('Failed to get items: $e');
+    }
+  }
+}
+```
+
+### Error Handling
+```dart
+try {
+  await riskyOperation();
+} catch (e, stackTrace) {
+  // Log for debugging
+  debugPrint('Error: $e\n$stackTrace');
+  
+  // Show user-friendly message
+  UiSnack.showError('אירעה שגיאה: ${e.toString()}');
+  
+  // Update state if needed
+  emit(ErrorState(e.toString()));
+}
+```
+
+### Documentation (Hebrew for public APIs)
+```dart
+/// מחזירה רשימת ספרים לפי קטגוריה
+/// 
+/// [category] - שם הקטגוריה
+/// מחזירה [Future<List<Book>>] - רשימת ספרים או שגיאה
+/// זורקת [RepositoryException] אם הנתונים לא נמצאו
+Future<List<Book>> getBooksByCategory(String category) async {
+  // Implementation
+}
+```
+
+## Testing Strategy
+
+### Before Every Commit (MANDATORY)
+```bash
+flutter analyze              # Must pass with ZERO errors/warnings
+flutter test test/feature/   # Run ONLY tests related to your changes
+dart format lib/file.dart    # Format ONLY files you modified
+```
+
+> **טיפ:** הפרויקט מוגדר עם `dart_pre_commit` כ-git pre-commit hook.
+> לאחר clone יש להריץ פעם אחת: `dart run tool/install_git_hooks.dart`.
+> מאותו רגע `dart format` ו-`dart analyze` ירוצו אוטומטית על קבצים ב-staging
+> לפני כל קומיט. טסטים עדיין יש להריץ ידנית - הם לא חלק מההוק.
+
+### When to Run Which Tests
+| Change Type | Tests to Run |
+|-------------|--------------|
+| Modified `lib/search/` | `flutter test test/search/` |
+| Modified shared widget | All tests using that widget |
+| New feature | All tests for that feature |
+| Changed interface/contract | All affected integration tests |
+| Modified core logic | Full test suite |
+
+### Test File Map — Feature → Test File
+
+**Text Book Viewer**
+| Area | Test File |
+|------|-----------|
+| Screen actions (overflow, layout) | `test/text_book/view/text_book_screen_actions_test.dart` |
+| Search controller sync | `test/text_book_search_query_sync_test.dart` |
+| Search screen | `test/text_book/view/text_book_search_screen_test.dart` |
+| TOC navigator UI | `test/text_book/view/toc_navigator_screen_test.dart` |
+| TOC navigator internals | `test/text_book/view/toc_navigator_internals_test.dart` |
+| Combined view helpers (shouldShow…) | `test/text_book/view/combined_view/combined_book_screen_test.dart` |
+| TabbedCommentaryPanel tab switching / onTabChanged | `test/text_book/view/tabbed_commentary_panel_test.dart` |
+| Page shape commentary selection | `test/text_book/view/page_shape_commentary_selection_test.dart` |
+| LinksNotesSidebar (page shape) | `test/text_book/view/page_shape/links_notes_sidebar_test.dart` |
+| SimpleTextViewer | `test/text_book/view/page_shape/simple_text_viewer_test.dart` |
+| Selected text copy/restore | `test/text_book/view/selection/selected_text_copy_test.dart`, `…restore_test.dart` |
+| SelectionSyncController | `test/text_book/view/selection/selection_sync_controller_test.dart` |
+| Commentary open-filter request | `test/text_book/view/commentary_list_base_open_filter_test.dart` |
+| Commentary search focus | `test/text_book/view/commentary_search_focus_test.dart` |
+| Commentary grouping | `test/text_book/commentary_grouping_test.dart` |
+| Book source dialog | `test/text_book/view/book_source_dialog_test.dart` |
+| Error report dialog | `test/text_book/view/error_report_dialog_test.dart` |
+
+**Text Book BLoC**
+| Area | Test File |
+|------|-----------|
+| BLoC state equality | `test/text_book/bloc/text_book_state_test.dart` |
+| Background content loading | `test/text_book/bloc/background_full_content_loading_test.dart` |
+| Editor BLoC | `test/text_book/editing/bloc/text_book_bloc_editor_test.dart` |
+| Markdown processor | `test/text_book/editing/services/markdown_processor_test.dart` |
+| Local overrides repository | `test/text_book/editing/repository/local_overrides_repository_test.dart` |
+
+**Data / Database**
+| Area | Test File |
+|------|-----------|
+| DatabaseLibraryProvider (links, alt-toc, isolate regressions) | `test/data_providers/database_library_provider_test.dart` |
+| DatabaseLibraryProvider has-book | `test/data_providers/database_library_provider_has_book_test.dart` |
+| UserBooksDB | `test/data_providers/user_books_database_holder_test.dart` |
+| FileSystemLibraryProvider | `test/data_providers/file_system_library_provider_test.dart` |
+| ExternalCatalogMapper | `test/data_providers/external_catalog_mapper_test.dart` |
+| TantivyDataProvider (search index) | `test/data/data_providers/tantivy_data_provider_test.dart` |
+| External books scanner | `test/data/data_providers/scan_external_books_test.dart` |
+
+**Search**
+| Area | Test File |
+|------|-----------|
+| Find-match utils | `test/search/find_match_utils_test.dart` |
+| Catalogue order helper | `test/search/search_catalogue_order_helper_test.dart` |
+| Enhanced search field | `test/search/enhanced_search_field_test.dart` |
+| Book facet | `test/search/book_facet_test.dart` |
+| Facet helper | `test/search/facet_helper_test.dart` |
+| Search BLoC facet counts | `test/search/search_bloc_facet_counts_test.dart` |
+| Search scope preferences | `test/search/search_scope_preferences_test.dart` |
+| Gematria search | `test/gematria_search_test.dart` |
+
+**Personal Notes**
+| Area | Test File |
+|------|-----------|
+| Notes screen | `test/personal_notes/personal_notes_screen_test.dart` |
+| Note tile | `test/personal_notes/widgets/note_tile_test.dart` |
+| Note editor | `test/personal_note_editor_test.dart` |
+| Note draft service | `test/personal_note_draft_service_test.dart` |
+| Note content view | `test/personal_note_content_view_test.dart` |
+| Notes export | `test/personal_notes_export_test.dart` |
+
+**Settings**
+| Area | Test File |
+|------|-----------|
+| Nikud display service | `test/unit/settings/nikud_display_service_test.dart` |
+| Settings repository | `test/unit/settings/settings_repository_test.dart` |
+| Settings screen controller | `test/unit/settings/settings_screen_controller_test.dart` |
+| Bookmark model | `test/unit/settings/history/bookmark_model_test.dart` |
+| Custom folders BLoC | `test/settings/services/custom_folders/custom_folders_bloc_test.dart` |
+| SegmentedSettingsTile | `test/widgets/segmented_settings_tile_test.dart` |
+| SwitchSettingsTile | `test/widgets/switch_settings_tile_test.dart` |
+
+**Widgets (shared)**
+| Area | Test File |
+|------|-----------|
+| App menu | `test/widgets/app_menu_test.dart` |
+| App top bar | `test/widgets/app_top_bar_test.dart` |
+| Context overlay panel | `test/widgets/context_overlay_panel_test.dart` |
+| Dual adaptive reader pane | `test/widgets/dual_adaptive_reader_pane_test.dart` |
+| Nav rail item | `test/widgets/nav_rail_item_test.dart` |
+| Reader side panel shell | `test/widgets/reader_side_panel_shell_test.dart` |
+| Responsive action bar | `test/widgets/responsive_action_bar_test.dart` |
+| Scrollable list scrollbar | `test/widgets/scrollable_positioned_list_scrollbar_test.dart` |
+| Smart text render settings | `test/widgets/smart_text/render_settings_test.dart` |
+| Work/indexing status overlays | `test/widgets/work_status_overlay_test.dart`, `…indexing_status_overlay_test.dart` |
+| App dropdown/search menu | `test/widgets/app_dropdown_field_test.dart`, `…app_search_menu_test.dart` |
+| Search pane base | `test/widgets/search_pane_base_test.dart` |
+
+**Navigation / Startup**
+| Area | Test File |
+|------|-----------|
+| Navigation BLoC | `test/navigation/navigation_bloc_test.dart` |
+| Startup guard / auto-reindex | `test/navigation/startup_work_gate_test.dart`, `…startup_auto_reindex_test.dart`, `…new_books_indexing_guard_test.dart` |
+
+**Other Features**
+| Area | Test File |
+|------|-----------|
+| Bookmarks BLoC | `test/bookmarks/bookmark_bloc_test.dart` |
+| Workspaces BLoC | `test/workspaces/bloc/workspace_bloc_test.dart` |
+| Library browser | `test/library/view/library_browser_preview_width_test.dart`, `…grid_items_test.dart` |
+| Empty library screen | `test/empty_library/empty_library_screen_test.dart` |
+| PDF isolate / rasterizer | `test/pdf_isolate_test.dart`, `test/printing/pdf_text_rasterizer_test.dart` |
+| Printing models | `test/printing/print_content_models_test.dart` |
+| File sync BLoC | `test/file_sync/file_sync_bloc_test.dart`, `…library_diff_sync_worker_test.dart` |
+| File sync asset parsing | `test/file_sync_test.dart` |
+| Background sync initializer | `test/migration/sync/background_sync_initializer_test.dart` |
+| DB migration / generator | `test/migration/generator_create_and_process_book_test.dart`, `…database_locked_test.dart` |
+| Indexing repository/service | `test/indexing/repository/indexing_repository_test.dart`, `…indexing_isolate_service_test.dart` |
+| External catalog | `test/external_catalog/external_catalog_repository_test.dart`, `…settings_helper_test.dart` |
+| Plugins | `test/plugins/utils/reader_location_resolver_test.dart`, `…plugin_store_link_parser_test.dart`, `…plugin_bridge_adapter_test.dart` |
+| Shamor Zachor | `test/shamor_zachor/shamor_zachor_test.dart` (+ 4 more in that dir) |
+| Dictionary lookup | `test/tools/dictionary/dictionary_lookup_repository_test.dart` |
+| Commentary reverse links | `test/commentary_reverse_links_test.dart` |
+| Inline links | `test/inline_links_test.dart` |
+| Dialog navigation | `test/dialog_navigation_test.dart` |
+| Focus restore | `test/focus_restore_test.dart` |
+| Calendar widget | `test/calendar_widget_focus_test.dart` |
+| Models (books, links) | `test/models/books_test.dart`, `…links_test.dart`, `…phone_report_data_test.dart` |
+| Utils (page converter, TOC parser) | `test/utils/page_converter_test.dart`, `…toc_parser_test.dart` |
+| Core (activation queue/channel, error log) | `test/core/` |
+| Error logging | `test/main_error_logging_test.dart`, `test/services/direct_error_report_service_test.dart` |
+
+### Writing Tests
+- **Bloc**: Use `bloc_test` package
+- **Repository**: Mock dependencies with `mockito`
+- **Always add/update tests** for code you change
+- Example:
+```dart
+blocTest<SearchBloc, SearchState>(
+  'emits SearchLoaded when search succeeds',
+  build: () => SearchBloc(repository: mockRepository),
+  act: (bloc) => bloc.add(SearchRequested('query')),
+  expect: () => [SearchLoading(), SearchLoaded(results)],
+);
+```
+
+## Essential Commands
+```bash
+flutter pub get              # Install dependencies
+flutter pub outdated         # Check for updates
+dart fix --apply            # Auto-fix common issues
+flutter clean && flutter pub get  # Nuclear option for build issues
+```
+
+## Platform Support
+**Supported:** Windows, Linux, Android, iOS, macOS
+
+Use platform checks when needed:
+```dart
+import 'dart:io';
+
+if (Platform.isAndroid || Platform.isIOS) {
+  // Mobile-specific code
+} else {
+  // Desktop-specific code
+}
+```
+
+## Golden Rules
+
+### Non-Negotiable Requirements
+1. **No progression with errors** - Fix ALL analyzer errors before next step
+2. **Run `flutter analyze` after EVERY file change** - Don't accumulate errors
+3. **RTL text fields** - Use `RtlTextField` exclusively, never `TextField`
+4. **Icons** - Only `fluentui_system_icons`, no exceptions
+5. **User messages** - Only through `UiSnack`, never direct SnackBar
+6. **Dialogs** - Only through `custom_ui_components` (SingleActionDialog, TwoActionsDialog, WarningDialog)
+7. **Action buttons** - Only `RecommendedActionButton` or `NeutralActionButton` from `custom_ui_components`
+8. **Settings cards** - Only `SettingsCard` from `settings_card.dart`
+9. **Color theming** - NEVER use hardcoded colors (Colors.red, Colors.blue, etc.), ALWAYS use `Theme.of(context).colorScheme`
+10. **Hover effects** - Remove from ListTile rows with buttons (`hoverColor: Colors.transparent`)
+11. **No color overrides outside `lib/theme/`** - NEVER add `hoverColor`, `splashColor`, `overlayColor`, or `.withValues(alpha:...)` in feature files — define them in `lib/theme/` only
+11. **Hebrew text** - Always include `textDirection: TextDirection.rtl`
+12. **Test coverage** - Add/update tests for every code change
+13. **Documentation** - Document all public APIs in Hebrew
+14. **Cross-platform** - Code must work on all supported platforms
+15. **Pre-commit trinity** - `analyze` + `test` + `format` = mandatory
+
+### Common Mistakes to Avoid
+- Fixing a bug by adding code instead of finding and removing the root cause
+- Patching around a null/error with defensive code without understanding why it occurs
+- Asking the user questions that could be answered by reading the code or git history
+- Asking multiple separate questions instead of batching all open questions into one message
+- Writing a large diff to fix what should be a small bug
+- Using `TextField` instead of `RtlTextField`
+- Using Material/Cupertino icons instead of FluentUI
+- Showing messages without `UiSnack`
+- Using custom dialogs instead of `custom_ui_components` dialogs
+- Using `ElevatedButton`/`TextButton` instead of `RecommendedActionButton`/`NeutralActionButton`
+- Using hardcoded colors instead of `Theme.of(context).colorScheme`
+- Not removing hover effects from ListTile rows with action buttons
+- Adding `hoverColor`, `splashColor`, `overlayColor`, or `.withValues(alpha:...)` outside `lib/theme/` — these belong only in the theme layer
+- Forgetting `textDirection: TextDirection.rtl` on Hebrew text
+- Skipping `flutter analyze` before committing
+- Running full test suite instead of relevant tests
+- Formatting entire project instead of modified files
+- Moving to next feature while current code has warnings
+- Not testing on multiple platforms
+- Hardcoding platform-specific paths
+- Creating unnecessary MD files to document changes (CHANGES.md, SUMMARY.md, etc.)
+
+---
+
+**זכור: תמיד ענה בעברית!**

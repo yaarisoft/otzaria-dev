@@ -1,0 +1,173 @@
+import 'package:otzaria/text_book/utils/inline_notes_utils.dart' as notes;
+import 'package:otzaria/utils/text/text_manipulation.dart' as utils;
+import 'package:otzaria/widgets/smart_text/render_settings.dart';
+
+/// שירות מרכזי לעיבוד טקסט
+///
+/// מחלקה זו מרכזת את כל הלוגיקה של עיבוד טקסט לפני הצגתו,
+/// כולל הסרת ניקוד, טעמים, החלפת שמות קדושים, והדגשת חיפוש.
+class TextRendererService {
+  /// מעבד טקסט לפי הגדרות הרינדור
+  ///
+  /// [rawText] - הטקסט המקורי
+  /// [settings] - הגדרות הרינדור
+  ///
+  /// מחזיר את הטקסט המעובד כ-HTML מוכן להצגה
+  static String processText(String rawText, RenderSettings settings) {
+    String processed = rawText;
+
+    // 0. תיקון סדר סימוני הערות (<sup>) ב-RTL
+    processed = _fixFootnoteMarkers(processed);
+
+    // 0b. הסרת גוף הערות inline (<i class="footnote">...</i>) - מוצגות כמפרש בצד.
+    processed = notes.stripInlineNotes(processed);
+
+    // 1. הסרת טעמים (אם נדרש)
+    if (settings.removeTeamim) {
+      processed = utils.removeTeamim(processed);
+    }
+
+    // 2. הסרת ניקוד (אם נדרש)
+    if (settings.removeNikud) {
+      processed = utils.removeVolwels(processed);
+    }
+
+    // 2b. הסרת סימני פיסוק (אם נדרש)
+    if (settings.removePunctuation) {
+      processed = utils.removePunctuation(processed);
+    }
+
+    // 3. החלפת שמות קדושים (אם נדרש)
+    if (settings.replaceHolyNames) {
+      processed = utils.replaceHolyNames(processed);
+    }
+
+    // 4. הדגשת טקסט חיפוש (אם יש)
+    if (settings.searchText.isNotEmpty) {
+      processed = utils.highLight(
+        processed,
+        settings.searchText,
+        currentIndex: settings.currentSearchIndex,
+        searchOptions: settings.searchOptions,
+        alternativeWords: settings.alternativeWords,
+        spacingValues: settings.spacingValues,
+        isFuzzy: settings.isFuzzySearch,
+        searchDistance: settings.searchDistance,
+        yellowBackground: settings.highlightYellowBackground,
+      );
+    }
+
+    // 5. עיצוב סוגריים (אם נדרש)
+    if (settings.formatParentheses) {
+      processed = utils.formatTextWithParentheses(processed);
+    }
+
+    return processed;
+  }
+
+  // RegExps מקומפלים פעם אחת ברמת הקלאס — הקריאות הקודמות יצרו אותם מחדש
+  // בכל קריאת processText (ולכל תג <sup> בנפרד), מה שהוסיף עומס CPU משמעותי
+  // ברנדור שורות עם הרבה סימוני הערות.
+  static final RegExp _supRegex = RegExp(
+    r'<sup(\s[^>]*)?>(.*?)</sup>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  static final RegExp _htmlTagRegex = RegExp(r'<[^>]+>');
+  static final RegExp _footnoteMarkerClassRegex = RegExp(
+    r'\bclass\s*=\s*"[^"]*\bfootnote-marker\b[^"]*"',
+    caseSensitive: false,
+  );
+  static final RegExp _simpleInnerRegex = RegExp(r'^[0-9\u0590-\u05FF]+$');
+  static final RegExp _isolateStartRegex = RegExp(r'[\u2066\u2067\u2068]');
+  static final RegExp _rtlCharRegex = RegExp(r'[\u0590-\u08FF]');
+
+  /// מתקן תגי <sup> כדי למנוע היפוך סדר ב-RTL
+  ///
+  /// כאשר יש מספר תגי <sup> ברצף, האלגוריתם של bidi עלול להציג אותם בסדר הפוך.
+  /// הפתרון: בידוד כל <sup> באמצעות סימני בידוד דו־כיווניות (LRI/RLI + PDI)
+  /// בהתאם לתוכן (מספרים/לטינית -> LTR, עברית/ערבית -> RTL).
+  static String _fixFootnoteMarkers(String text) {
+    // Early-exit מהיר: אם אין בכלל תג <sup> בשורה, מחזירים את הטקסט כפי שהוא
+    // בלי לבצע replaceAllMapped (שמקצה StringBuffer גם כשאין התאמות).
+    // משתמשים ב-_supRegex.hasMatch כדי לכבד case-insensitivity של ה-regex
+    // עצמו (text.contains('<sup') היה מפספס <SUP>/<Sup>).
+    if (!_supRegex.hasMatch(text)) return text;
+
+    return text.replaceAllMapped(_supRegex, (match) {
+      final attrs = match[1] ?? '';
+      final innerHtml = match[2] ?? '';
+      final innerText = innerHtml.replaceAll(_htmlTagRegex, '');
+      if (innerText.trim().isEmpty) {
+        return '';
+      }
+
+      final isFootnoteMarker = _footnoteMarkerClassRegex.hasMatch(attrs);
+      final isSimple = _simpleInnerRegex.hasMatch(innerText);
+
+      final wrappedInner = _wrapWithBidiIsolate(innerHtml);
+      if (!isFootnoteMarker && !isSimple) {
+        if (identical(wrappedInner, innerHtml)) {
+          return match[0]!;
+        }
+        return '<sup$attrs>$wrappedInner</sup>';
+      }
+
+      return '<sup>$wrappedInner</sup>';
+    });
+  }
+
+  static String _wrapWithBidiIsolate(String innerHtml) {
+    if (innerHtml.isEmpty) return innerHtml;
+
+    // Skip if already wrapped with isolate marks.
+    if (_isolateStartRegex.hasMatch(innerHtml) ||
+        innerHtml.contains('\u2069')) {
+      return innerHtml;
+    }
+
+    final stripped = innerHtml.replaceAll(_htmlTagRegex, '');
+    if (stripped.isEmpty) return innerHtml;
+
+    final hasRtl = _rtlCharRegex.hasMatch(stripped);
+    final isolateStart = hasRtl ? '\u2067' /* RLI */ : '\u2066' /* LRI */;
+    const isolateEnd = '\u2069'; // PDI
+
+    return '$isolateStart$innerHtml$isolateEnd';
+  }
+
+  /// עוטף טקסט ב-div עם כיווניות RTL ו-justify
+  static String wrapWithRtlDiv(String text, {bool justifyText = true}) {
+    final textAlign = justifyText ? 'justify' : 'right';
+    return '<div style="text-align: $textAlign; direction: rtl;">$text</div>';
+  }
+
+  /// מעבד ועוטף טקסט בפעולה אחת
+  ///
+  /// זהו ה-entry point העיקרי לשימוש - מקבל טקסט גולמי והגדרות,
+  /// ומחזיר HTML מוכן להצגה ב-HtmlWidget
+  static String render(String rawText, RenderSettings settings) {
+    final processed = processText(rawText, settings);
+    return wrapWithRtlDiv(processed, justifyText: settings.justifyText);
+  }
+
+  /// ספירת התאמות חיפוש בטקסט
+  ///
+  /// [text] - הטקסט לחיפוש בו
+  /// [searchQuery] - מחרוזת החיפוש
+  ///
+  /// מחזיר את מספר ההתאמות שנמצאו
+  static int countSearchMatches(String text, String searchQuery) {
+    return utils.countMatches(text, searchQuery);
+  }
+
+  /// הסרת תגי HTML מטקסט
+  static String stripHtml(String text) {
+    return utils.stripHtmlIfNeeded(text);
+  }
+
+  /// קיצור טקסט לאורך מקסימלי
+  static String truncate(String text, int maxLength) {
+    return utils.truncate(text, maxLength);
+  }
+}
